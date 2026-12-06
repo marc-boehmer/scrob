@@ -1,0 +1,163 @@
+import json
+import os
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+
+os.environ.setdefault("SECRET_KEY", "test-secret")
+os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://localhost/test")
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.compiler import compiles
+
+from core.followup_alerts import _followups, followup_message, send_followup_alerts
+from models.base import Base, MediaType
+from models.events import WatchEvent
+from models.followup_alert import FollowupAlert, FollowupScan
+from models.global_settings import GlobalSettings
+from models.lists import List, ListItem
+from models.media import Media
+from models.notification import Notification
+from models.release_announcement import ReleaseAnnouncement
+from models.show import Show
+from models.users import User, UserSettings
+from models.watchlist import WatchlistItem
+from routers.notifications import list_notifications
+
+
+@compiles(JSONB, "sqlite")
+def _sqlite_jsonb(_type, _compiler, **_kw):
+    return "JSON"
+
+
+class FollowupTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.engine = create_async_engine("sqlite+aiosqlite://")
+        tables = [
+            User, UserSettings, Show, Media, WatchEvent, List, ListItem, WatchlistItem,
+            GlobalSettings, ReleaseAnnouncement, Notification, FollowupAlert, FollowupScan,
+        ]
+        async with self.engine.begin() as conn:
+            await conn.run_sync(lambda sync: Base.metadata.create_all(sync, tables=[m.__table__ for m in tables]))
+        self.session = async_sessionmaker(self.engine, expire_on_commit=False)()
+        self.today = datetime.now(timezone.utc).date()
+        user = User(id=1, email="a@example.com", username="a", api_key="key", email_confirmed=True)
+        settings = UserSettings(
+            user_id=1, tmdb_api_key="test-key", email_watchlist_release_dates=True,
+            next_up_hidden_shows=[], dropped_shows=[], dropped_movies=[],
+        )
+        show = Show(id=1, tmdb_id=100, title="Example show")
+        episode = Media(id=1, media_type=MediaType.episode, title="Episode", show_id=1)
+        movie = Media(id=2, media_type=MediaType.movie, title="Original", tmdb_id=200)
+        show_media = Media(id=4, media_type=MediaType.series, title="Example show", tmdb_id=100)
+        watchlist = List(id=1, user_id=1, name="Watchlist", is_watchlist=True)
+        self.session.add_all([
+            user, settings, show, episode, movie, show_media, watchlist,
+            WatchEvent(user_id=1, media_id=1, completed=True),
+            WatchEvent(user_id=1, media_id=2, completed=True),
+            ListItem(list_id=1, media_id=2), ListItem(list_id=1, media_id=4),
+        ])
+        await self.session.commit()
+
+    async def asyncTearDown(self):
+        await self.session.close()
+        await self.engine.dispose()
+
+    async def test_announcements_releases_and_deduplication(self):
+        tomorrow = (self.today + timedelta(days=1)).isoformat()
+        yesterday = (self.today - timedelta(days=1)).isoformat()
+        show = {"seasons": [
+            {"season_number": 0, "air_date": None},
+            {"season_number": 1, "air_date": yesterday},
+            {"season_number": 2, "air_date": yesterday},
+            {"season_number": 3, "air_date": tomorrow},
+            {"season_number": 4, "air_date": None},
+        ]}
+        collection = {"parts": [
+            {"id": 200, "title": "Original", "release_date": yesterday},
+            {"id": 201, "title": "Sequel", "release_date": tomorrow},
+            {"id": 202, "title": "Old film", "release_date": yesterday},
+        ]}
+        with patch("core.tmdb.get_show_light", AsyncMock(return_value=show)), \
+             patch("core.tmdb.get_movie_light", AsyncMock(return_value={"belongs_to_collection": {"id": 2}})), \
+             patch("core.tmdb.get_collection", AsyncMock(return_value=collection)), \
+             patch("core.email.email_enabled", return_value=True), \
+             patch("core.email.send_followup_alert_email", new_callable=AsyncMock) as mail:
+            self.assertEqual(await send_followup_alerts(self.session, self.today), 3)
+            self.assertEqual(await send_followup_alerts(self.session, self.today), 0)
+            self.assertEqual(await send_followup_alerts(self.session, self.today + timedelta(days=1)), 2)
+            self.assertEqual(await send_followup_alerts(self.session, self.today + timedelta(days=1)), 0)
+            self.assertEqual(mail.await_count, 5)
+        notes = (await self.session.execute(select(Notification).order_by(Notification.id))).scalars().all()
+        self.assertEqual(len(notes), 5)
+        phases = [json.loads(note.shared_comment)["phase"] for note in notes]
+        self.assertEqual(phases.count("announced"), 3)
+        self.assertEqual(phases.count("released"), 2)
+        self.assertTrue(all(note.type == "followup_alert" and note.actor_id is None for note in notes))
+        self.assertEqual(sum(note.shared_media_link == "/movie/201" for note in notes), 2)
+        self.assertIn(tomorrow, notes[0].shared_comment)
+
+    async def test_opt_out_and_failed_fetch_do_not_advance_scan(self):
+        settings = (await self.session.execute(select(UserSettings))).scalar_one()
+        settings.email_watchlist_release_dates = False
+        await self.session.commit()
+        with patch("core.tmdb.get_show_light", AsyncMock()) as fetch:
+            self.assertEqual(await send_followup_alerts(self.session, self.today), 0)
+            fetch.assert_not_awaited()
+        settings.email_watchlist_release_dates = True
+        await self.session.commit()
+        with patch("core.tmdb.get_show_light", AsyncMock(side_effect=RuntimeError("unavailable"))), \
+             patch("core.tmdb.get_movie_light", AsyncMock(side_effect=RuntimeError("unavailable"))):
+            self.assertEqual(await send_followup_alerts(self.session, self.today), 0)
+        self.assertEqual((await self.session.execute(select(FollowupScan))).scalars().all(), [])
+
+    async def test_new_source_does_not_hide_release_for_existing_source(self):
+        self.session.add_all([
+            Media(id=3, media_type=MediaType.movie, title="Another", tmdb_id=100),
+            ListItem(list_id=1, media_id=3),
+            FollowupScan(
+                user_id=1, media_type="movie", tmdb_id=200,
+                checked_at=datetime.combine(self.today - timedelta(days=2), datetime.min.time()),
+            ),
+        ])
+        await self.session.commit()
+        collection = {"parts": [
+            {"id": 100, "title": "Another", "release_date": "2020-01-01"},
+            {"id": 200, "title": "Original", "release_date": "2020-01-01"},
+            {"id": 201, "title": "Sequel", "release_date": (self.today - timedelta(days=1)).isoformat()},
+        ]}
+        with patch("core.tmdb.get_show_light", AsyncMock(return_value={"seasons": []})), \
+             patch("core.tmdb.get_movie_light", AsyncMock(return_value={"belongs_to_collection": {"id": 2}})), \
+             patch("core.tmdb.get_collection", AsyncMock(return_value=collection)), \
+             patch("core.email.email_enabled", return_value=False):
+            self.assertEqual(await send_followup_alerts(self.session, self.today), 1)
+        notes = (await self.session.execute(select(Notification))).scalars().all()
+        self.assertEqual(notes[0].shared_media_link, "/movie/201")
+        self.assertEqual(json.loads(notes[0].shared_comment)["phase"], "released")
+
+    async def test_bell_localizes_saved_notification(self):
+        settings = (await self.session.execute(select(UserSettings))).scalar_one()
+        settings.ui_language = "de"
+        self.session.add(Notification(
+            user_id=1, type="followup_alert", shared_media_title="Example show",
+            shared_media_link="/show/100/season/3",
+            shared_comment=json.dumps({"kind": "season", "phase": "announced", "number": 3, "source": "Example show"}),
+        ))
+        await self.session.commit()
+        response = await list_notifications(SimpleNamespace(id=1), self.session)
+        self.assertEqual(response["notifications"][0]["comment"], "Staffel 3 wurde angekündigt")
+        self.assertEqual(response["notifications"][0]["media"]["link"], "/show/100/season/3")
+
+    def test_invalid_dates_are_not_treated_as_announcements(self):
+        result = _followups("series", 100, "Show", {"seasons": [
+            {"season_number": 2, "air_date": "2026"},
+            {"season_number": 3, "air_date": None},
+        ]}, None)
+        self.assertEqual([item.number for item in result], [3])
+        self.assertEqual(
+            followup_message("season", "released", 3, "Show", "de"),
+            "Staffel 3 ist erschienen",
+        )

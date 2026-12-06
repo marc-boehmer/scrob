@@ -1,3 +1,5 @@
+import json
+import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from core.watchlist_alerts import WATCHLIST_RELEASE, WATCHLIST_STREAMING
+from core.followup_alerts import FOLLOWUP_ALERT, followup_message
 from core.notifications import FRIEND_MEDIA_SHARE, email_friend_media_share, sender_media_rating
 from db import get_db
 from dependencies import get_current_user
@@ -20,8 +23,9 @@ from routers.friends import _people
 router = APIRouter()
 
 LIST_LIMIT = 30
-WATCHLIST_TYPES = {WATCHLIST_RELEASE, WATCHLIST_STREAMING}
+WATCHLIST_TYPES = {WATCHLIST_RELEASE, WATCHLIST_STREAMING, FOLLOWUP_ALERT}
 RELEASE_ANNOUNCEMENT = "release_announcement"
+logger = logging.getLogger(__name__)
 
 GERMAN_RELEASE_ANNOUNCEMENTS = {
     "Release notes are now in Scrob": (
@@ -70,6 +74,16 @@ GERMAN_RELEASE_ANNOUNCEMENTS = {
         "Deutsche Oberfläche",
         "Scrob ist jetzt auf Deutsch verfügbar. Wähle „Deutsch“ in den Profileinstellungen "
         "unter „Sprache der Oberfläche“.",
+    ),
+    "New season and movie follow-up alerts": (
+        "Scrob now notifies you about upcoming and released seasons of watched or "
+        "watchlisted shows, and movies in the same TMDB collection as watched or "
+        "watchlisted movies. The Release dates notification setting controls these alerts.",
+        "Benachrichtigungen zu neuen Staffeln und Filmfortsetzungen",
+        "Scrob benachrichtigt dich jetzt über kommende und erschienene Staffeln von "
+        "gesehenen Serien oder Serien auf deiner Watchlist sowie über Filme in derselben "
+        "TMDB-Filmreihe wie gesehene Filme oder Filme auf deiner Watchlist. Die "
+        "Benachrichtigungseinstellung für Erscheinungstermine steuert diese Hinweise.",
     ),
 }
 
@@ -209,6 +223,14 @@ async def list_notifications(current_user: User = Depends(get_current_user), db:
             announcement_title, announcement_body = _localize_release_announcement(
                 ui_locale, announcement_title, announcement_body
             )
+        comment = n.shared_comment
+        if n.type == FOLLOWUP_ALERT and comment:
+            try:
+                payload = json.loads(comment)
+                comment = followup_message(**payload, language=ui_locale)
+            except (ValueError, TypeError, KeyError):
+                logger.exception("Invalid follow-up notification %s", n.id)
+                comment = None
         items.append({
             "id": n.id,
             "type": n.type,
@@ -216,7 +238,7 @@ async def list_notifications(current_user: User = Depends(get_current_user), db:
             "created_at": n.created_at.isoformat(),
             "actor": actor,
             "rating": n.rating,
-            "comment": n.shared_comment,
+            "comment": comment,
             "media": _notification_media(n, m),
             "announcement": {
                 "version": announcement.version,
