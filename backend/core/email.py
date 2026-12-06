@@ -298,3 +298,17 @@ async def send_watchlist_alert_email(
         language=language,
     )
     await send_email(to, email_text(language, "watchlist_subject"), html, language=language)
+
+
+async def send_followup_alert_email(
+    to: str, title: str, link: str, message: str, *, language: str | None = None
+) -> None:
+    locale = normalize_email_language(language)
+    heading = {
+        "en": "New season or movie update", "de": "Neue Staffel oder Film",
+        "fr": "Nouvelle saison ou nouveau film", "pt-PT": "Nova temporada ou filme",
+    }[locale]
+    url = html_lib.escape(f"{_base_url()}{link}", quote=True)
+    content = f"<p><strong>{html_lib.escape(title)}</strong>: {html_lib.escape(message)}</p>"
+    html = _card(heading, content, email_text(language, "watchlist_button"), button_url=url, language=language)
+    await send_email(to, heading, html, language=language)

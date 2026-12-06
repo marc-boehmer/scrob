@@ -350,10 +350,11 @@ async def _rating_digest_mailer():
 
 
 async def _watchlist_alert_mailer():
-    """Once a day, check watchlist titles for reached release dates and new streaming providers."""
+    """Once a day, check watchlist availability and watched/watchlisted follow-ups."""
     import logging
     from datetime import datetime, timezone
     from core.watchlist_alerts import send_watchlist_alerts
+    from core.followup_alerts import send_followup_alerts
     from db import async_sessionmaker
 
     log = logging.getLogger("watchlist_alerts")
@@ -372,6 +373,12 @@ async def _watchlist_alert_mailer():
             log.info("Watchlist email alerts: %d email(s) sent", sent)
         except Exception:
             log.exception("Watchlist email alert scan failed")
+        try:
+            async with async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)() as db:
+                sent = await send_followup_alerts(db)
+            log.info("Follow-up alerts: %d notification(s) created", sent)
+        except Exception:
+            log.exception("Follow-up alert scan failed")
 
 
 async def _emby_progress_poller():

@@ -1209,7 +1209,7 @@ export interface FriendEntry {
 
 export interface NotificationEntry {
   id: number;
-  type: "friend_request" | "friend_rating" | "friend_media_share" | "watchlist_release" | "watchlist_streaming";
+  type: "friend_request" | "friend_rating" | "friend_media_share" | "watchlist_release" | "watchlist_streaming" | "followup_alert" | "release_announcement";
   is_read: boolean;
   created_at: string;
   actor: FriendEntry | null;

@@ -918,7 +918,7 @@ const bottomNavItem = (active: boolean) =>
 
       type NotifItem = {
         id: number;
-        type: 'friend_request' | 'friend_rating' | 'friend_media_share' | 'watchlist_release' | 'watchlist_streaming' | 'release_announcement';
+        type: 'friend_request' | 'friend_rating' | 'friend_media_share' | 'watchlist_release' | 'watchlist_streaming' | 'followup_alert' | 'release_announcement';
         is_read: boolean;
         created_at: string;
         actor: { id: number; display_name: string } | null;
@@ -958,6 +958,9 @@ const bottomNavItem = (active: boolean) =>
           };
         }
         const media = n.media;
+        if (n.type === 'followup_alert') {
+          return { text: `: ${n.comment ?? ''}`, href: media?.link ?? '/watchlist' };
+        }
         if (n.type === 'watchlist_release' || n.type === 'watchlist_streaming') {
           const alert = parseWatchlistNotification(n.type, n.comment ?? '');
           const text = alert.kind === 'release'
