@@ -211,6 +211,22 @@ try {
           </div>
           </div>
 
+          <div class="p-4 bg-zinc-900/60 rounded-xl border border-zinc-800">
+            <label for="rating_mark_watched_default" class="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                id="rating_mark_watched_default"
+                name="rating_mark_watched_default"
+                checked={settings.rating_mark_watched_default !== false}
+                class="mt-1 accent-blue-500"
+              />
+              <span>
+                <span class="block text-sm font-medium text-zinc-200">{m.settings_rating_mark_watched_default()}</span>
+                <span class="block mt-1 text-xs text-zinc-500">{m.settings_rating_mark_watched_default_hint()}</span>
+              </span>
+            </label>
+          </div>
+
           <div class="pt-6">
             <button
               id="save-settings-btn"
@@ -1759,12 +1775,17 @@ try {
     const saveBtn = document.getElementById('save-settings-btn');
     if (!form || !saveBtn) return;
     const fields = ['tmdb_api_key', 'tvdb_api_key', 'tvdb_subscriber_pin', 'rpdb_api_key'];
+    const ratingWatchDefault = form.querySelector<HTMLInputElement>('#rating_mark_watched_default');
+    if (!ratingWatchDefault) return;
     const fieldValue = (data: FormData, field: string) => {
       const value = String(data.get(field) || '');
       return (field === 'rpdb_api_key' ? value.trim() : value) || null;
     };
     const initialData = new FormData(form as HTMLFormElement);
-    const savedValues = Object.fromEntries(fields.map(field => [field, fieldValue(initialData, field)]));
+    const savedValues: Record<string, string | boolean | null> = Object.fromEntries([
+      ...fields.map(field => [field, fieldValue(initialData, field)]),
+      ['rating_mark_watched_default', ratingWatchDefault.checked],
+    ]);
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1775,10 +1796,13 @@ try {
 
       try {
         const formData = new FormData(form);
-        const settings: Record<string, string | null> = {};
+        const settings: Record<string, string | boolean | null> = {};
         for (const field of fields) {
           const value = fieldValue(formData, field);
           if (value !== savedValues[field]) settings[field] = value;
+        }
+        if (ratingWatchDefault.checked !== savedValues.rating_mark_watched_default) {
+          settings.rating_mark_watched_default = ratingWatchDefault.checked;
         }
 
         const res = await fetch(`/api/proxy/auth/settings`, {

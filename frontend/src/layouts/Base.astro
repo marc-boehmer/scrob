@@ -18,6 +18,7 @@ interface Props {
 }
 const { title, description, image, ogType = "website", hideNav } = Astro.props;
 const { user, token } = Astro.locals;
+const ratingMarkWatchedDefault = Astro.locals.settings?.rating_mark_watched_default !== false;
 const pageDescription = (description?.trim() || "Discover and track movies and TV shows with Scrob.").slice(0, 200);
 const pageUrl = new URL(Astro.url.pathname, Astro.url.origin).href;
 const pageImage = image ? new URL(image, Astro.url).href : null;
@@ -474,7 +475,7 @@ const bottomNavItem = (active: boolean) =>
   )}
 
   <!-- Rating popover (shared, reused across cards - centered modal, same convention as watch-history-modal/list-popover) -->
-  <div id="rating-popover" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+  <div id="rating-popover" data-mark-watched-default={String(ratingMarkWatchedDefault)} class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
     <div class="bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl w-full max-w-sm mx-4 overflow-hidden">
       <div class="px-5 pt-5 pb-4 border-b border-zinc-800 flex items-center justify-between gap-3">
         <span class="text-base font-bold text-zinc-100">{m.rating_your_rating()}</span>
@@ -491,6 +492,10 @@ const bottomNavItem = (active: boolean) =>
       </div>
       <div class="px-6 py-7">
         <div id="rating-stars" class="flex items-center justify-center gap-2"></div>
+        <label id="rating-mark-watched-option" class="hidden mt-5 items-center justify-center gap-2 text-sm text-zinc-300 cursor-pointer">
+          <input id="rating-mark-watched-checkbox" type="checkbox" class="accent-green-500" />
+          <span>{m.rating_mark_watched_too()}</span>
+        </label>
       </div>
       <div class="border-t border-zinc-800">
         <button id="rating-remove" class="hidden w-full px-3 py-2.5 text-sm text-red-400 hover:bg-zinc-800 transition flex items-center justify-center gap-2 cursor-pointer">
@@ -1602,6 +1607,7 @@ const bottomNavItem = (active: boolean) =>
       tvdbOnly: boolean = false,
       // Lets the backend create an episode it hasn't stored yet.
       episodeCtx: { series_tmdb_id?: number; season_number?: number; episode_number?: number } | null = null,
+      watchedBtn: HTMLElement | null = null,
     ) {
       _activeRatingBtn = btn;
       _ratingMediaId = mediaId;
@@ -1609,6 +1615,13 @@ const bottomNavItem = (active: boolean) =>
       const popover = document.getElementById('rating-popover')!;
       const starsEl = document.getElementById('rating-stars')!;
       const removeBtn = document.getElementById('rating-remove')!;
+      const markWatchedOption = document.getElementById('rating-mark-watched-option')!;
+      const markWatchedCheckbox = document.getElementById('rating-mark-watched-checkbox') as HTMLInputElement;
+      const canMarkWatched = watchedBtn !== null && Boolean(tmdbId || mediaId)
+        && (mediaType === 'movie' || (mediaType === 'series' && seasonNumber === null));
+      markWatchedOption.classList.toggle('hidden', !canMarkWatched);
+      markWatchedOption.classList.toggle('flex', canMarkWatched);
+      markWatchedCheckbox.checked = popover.dataset.markWatchedDefault === 'true';
 
       // Item header - only shown when a caller has no on-page context for what's
       // being rated (e.g. the post-watch prompt fired from the Now Playing bar).
@@ -1680,8 +1693,46 @@ const bottomNavItem = (active: boolean) =>
               mobileRateSpan.textContent = formatRating(i);
               btn.title = m.rating_your_rating_value({ rating: formatRating(i) });
             }
+            if (canMarkWatched && markWatchedCheckbox.checked && watchedBtn) {
+              try {
+                const isAlreadyWatched = mediaType === 'movie'
+                  ? watchedBtn.dataset.watched === 'true'
+                  : watchedBtn.dataset.watched === 'true' || Number(watchedBtn.dataset.watchPct) >= 100;
+                if (!isAlreadyWatched) {
+                  if (mediaType === 'movie') {
+                    const watchBody: Record<string, unknown> = {
+                      media_type: 'movie',
+                      completed: true,
+                      watched_at: new Date().toISOString(),
+                    };
+                    if (mediaId) watchBody.media_id = Number(mediaId);
+                    else if (tmdbId) watchBody.tmdb_id = Number(tmdbId);
+                    await apiFetch('/history', 'POST', watchBody);
+                    updateWatchedButtonUI(watchedBtn, true);
+                    await removeFromWatchlistAfterWatching(watchedBtn, 'movie', tmdbId);
+                  } else {
+                    const watchCard = watchedBtn.closest<HTMLElement>('[data-card]');
+                    const tvdbOnly = watchCard?.dataset.tvdbOnly === 'true';
+                    const seriesId = Number(tmdbId);
+                    const watchBody: Record<string, unknown> = tvdbOnly
+                      ? { series_tvdb_id: seriesId }
+                      : {
+                          series_tmdb_id: seriesId,
+                          ...(watchCard?.dataset.tvdbId ? { series_tvdb_id: Number(watchCard.dataset.tvdbId) } : {}),
+                        };
+                    await runShowWatchJob(watchBody);
+                    cascadeWatchedUI(watchedBtn, 'series', tmdbId, tmdbId, '', '', true);
+                    await removeFromWatchlistAfterWatching(watchedBtn, 'series', tmdbId);
+                  }
+                }
+              } catch (err) {
+                alertFromError(err, m.watch_mark_watched_failed());
+              }
+            }
             closeRatingPopover();
-          } catch { /* ignore */ }
+          } catch (err) {
+            alertFromError(err, m.rating_save_failed());
+          }
         });
         starsEl.appendChild(half);
       }
@@ -3010,7 +3061,7 @@ const bottomNavItem = (active: boolean) =>
           const episodeCtx = mediaType === 'episode' && card.dataset.showTmdbId && card.dataset.season && card.dataset.episodeNumber
             ? { series_tmdb_id: Number(card.dataset.showTmdbId), season_number: Number(card.dataset.season), episode_number: Number(card.dataset.episodeNumber) }
             : null;
-          openRatingPopover(btn, tmdbId, mediaType, currentRating, ratingSeason, episodeOrder, rateInfo, mediaId, card.dataset.tvdbOnly === 'true', episodeCtx);
+          openRatingPopover(btn, tmdbId, mediaType, currentRating, ratingSeason, episodeOrder, rateInfo, mediaId, card.dataset.tvdbOnly === 'true', episodeCtx, card.querySelector<HTMLElement>('[data-action="watched"]'));
         } else {
           closeRatingPopover();
         }
