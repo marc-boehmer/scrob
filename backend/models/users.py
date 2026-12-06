@@ -206,6 +206,7 @@ class UserSettings(Base):
     # Playing bar drops the session -> star-rating popup), separately per type (#177).
     rate_prompt_movies   : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     rate_prompt_episodes : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    rating_mark_watched_default : Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     # Email notifications for friend activity and daily watchlist release/provider alerts.
     email_friend_requests : Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     email_rating_digest   : Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")

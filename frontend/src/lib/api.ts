@@ -562,6 +562,7 @@ export interface UserSettings {
   next_up_by_recent_watch: boolean;
   rate_prompt_movies: boolean;
   rate_prompt_episodes: boolean;
+  rating_mark_watched_default: boolean;
   email_friend_requests: boolean;
   email_rating_digest: boolean;
   email_friend_media_shares: boolean;
