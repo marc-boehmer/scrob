@@ -104,7 +104,8 @@ This is a fork of [ellite/scrob](https://github.com/ellite/scrob) that adds a so
 - **Pick a Movie / Pick a Show**: Get a suggestion on what to watch next from your library or your streaming services based on your preferences.
 - **Trending & Airing Today**: Daily trending movies and shows from TMDB, plus episodes airing today filtered to your collection.
 - **Episode calendar**: A 15-day episode-by-episode schedule for shows you've collected or are watching.
-- **Continue Watching & Next Up**: Dashboard cards showing in-progress items and the next episode to watch in each series.
+- **Continue Watching & Next Up**: Dashboard cards showing in-progress items and the next episode to watch in each series. Turn off **Show Next Up on homepage** in Settings to hide that section; the Next Up page remains accessible from Settings.
+- **Personalized homepage recommendations**: Get separate movie and TV show suggestions based on your highest-rated titles and recent watches, plus sections for your most-watched movie and show genres. Genre rankings count completed plays and require stored TMDB genre data. Use **See All** to view the available suggestions in a section. Already watched, collected, or dropped titles are excluded.
 - **Statistics**: A per-user stats page - watch time, activity charts, ratings breakdown, and most-watched people/networks - filterable by all-time, year, month, week, or a custom period.
 - **Year in Review**: Open a yearly rewind from a profile's Statistics page to see movies, shows, episodes, watch time, monthly activity, top titles, and favorite genres for any year.
 - **Season & episode tracking**: Detailed season views with per-episode watched state and progress.
@@ -313,7 +314,7 @@ For Nuvio, sign in and select one of the returned profiles. For Stremio, select 
 docker compose pull && docker compose up -d
 ```
 
-Database migrations run automatically on startup - no manual steps required.
+Database migrations run automatically on startup, including both homepage feature migrations - no manual steps required.
 
 ## Configuration
 

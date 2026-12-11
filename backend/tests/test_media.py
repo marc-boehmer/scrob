@@ -343,3 +343,161 @@ class SearchMetadataLanguageTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(media_router, "get_media_translations", AsyncMock(return_value=stored)):
                 result, _ = await self._search("fr", db=db)
         self.assertEqual(result["results"][0]["title"], "Surveillant (stocke)")
+
+
+class PersonalizedRecommendationsTests(unittest.IsolatedAsyncioTestCase):
+    def _db(self, rated, movies=(), shows=()):
+        return SimpleNamespace(execute=AsyncMock(side_effect=[
+            SimpleNamespace(scalar_one_or_none=lambda: None),
+            _Rows([]),
+            _Rows([]),
+            _Rows(rated),
+            _Rows([(item,) for item in movies]),
+            _Rows([(item,) for item in shows]),
+        ]))
+
+    async def test_ratings_and_recent_watches_seed_recommendations_and_known_titles_are_excluded(self):
+        profile = SimpleNamespace(disliked_genres=[], movie_genres=[], show_genres=[])
+        db = SimpleNamespace(execute=AsyncMock(side_effect=[
+            SimpleNamespace(scalar_one_or_none=lambda: profile),
+            _Rows([(502,)]),
+            _Rows([(502,)]),
+            _Rows([(11, MediaType.movie), (21, MediaType.series)]),
+            _Rows([(12,)]),
+            _Rows([(22,)]),
+        ]))
+        candidates = [
+            {"id": 501, "title": "Dropped", "name": "Dropped", "genre_ids":[]},
+            {"id": 502, "title": "Collected", "name": "Collected", "genre_ids":[]},
+            {"id": 503, "title": "Watched", "name": "Watched", "genre_ids":[]},
+            {"id": 504, "title": "Movie pick", "name": "Show pick", "genre_ids":[]},
+        ]
+        movie_recommendations = AsyncMock(return_value={"results": candidates})
+        show_recommendations = AsyncMock(return_value={"results": candidates})
+
+        async def mark_watched(_db, _user_id, items):
+            for item in items:
+                if item["tmdb_id"] == 503:
+                    item["watched"] = True
+
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=({501}, {501}))),
+            patch.object(media_router, "enrich_with_state", AsyncMock(side_effect=mark_watched)),
+            patch.object(media_router.tmdb, "get_movie_recommendations", movie_recommendations),
+            patch.object(media_router.tmdb, "get_show_recommendations", show_recommendations),
+        ):
+            result = await media_router.recommended(db, SimpleNamespace(id=7))
+
+        self.assertEqual(
+            {call.args[0] for call in movie_recommendations.await_args_list},
+            {11, 12},
+        )
+        self.assertEqual(
+            {call.args[0] for call in show_recommendations.await_args_list},
+            {21, 22},
+        )
+        self.assertEqual(
+            {(item["type"], item["tmdb_id"]) for item in result["results"]},
+            {(MediaType.movie, 504), (MediaType.series, 504)},
+        )
+
+    async def test_complete_recommendations_have_stable_order_and_are_not_cut_off(self):
+        movie_candidates = [{"id": n, "title": f"Movie {n}"} for n in range(100, 125)]
+        show_candidates = [{"id": n, "name": f"Show {n}"} for n in range(200, 225)]
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=(set(), set()))),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.tmdb, "get_movie_recommendations", AsyncMock(return_value={"results": movie_candidates})),
+            patch.object(media_router.tmdb, "get_show_recommendations", AsyncMock(return_value={"results": show_candidates})),
+        ):
+            rated = [(11, MediaType.movie), (21, MediaType.series)]
+            first = await media_router.recommended(self._db(rated), SimpleNamespace(id=7))
+            second = await media_router.recommended(self._db(rated), SimpleNamespace(id=7))
+
+        self.assertEqual(first, second)
+        movies = [item["tmdb_id"] for item in first["results"] if item["type"] == MediaType.movie]
+        shows = [item["tmdb_id"] for item in first["results"] if item["type"] == MediaType.series]
+        self.assertEqual(movies, list(range(100, 125)))
+        self.assertEqual(shows, list(range(200, 225)))
+
+    async def test_all_tmdb_requests_failing_is_reported(self):
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=(set(), set()))),
+            patch.object(media_router.tmdb, "get_movie_recommendations", AsyncMock(side_effect=RuntimeError("TMDB unavailable"))),
+            self.assertLogs(media_router.logger, level="ERROR"),
+            self.assertRaises(HTTPException) as raised,
+        ):
+            await media_router.recommended(self._db([(11, MediaType.movie)]), SimpleNamespace(id=7))
+        self.assertEqual(raised.exception.status_code, 502)
+
+
+class WatchedGenreRecommendationsTests(unittest.IsolatedAsyncioTestCase):
+    def test_genres_are_ranked_by_completed_play_counts_and_deduplicated(self):
+        rows = [
+            (["Drama", "Drama", {"name": "Action"}], 3),
+            ([{"name": "Action"}, "Comedy", "Unknown"], 4),
+            (None, 5),
+        ]
+        self.assertEqual(
+            media_router._top_watched_genres(rows, media_router.MOVIE_GENRE_IDS, {"Comedy"}),
+            [("Action", 28), ("Drama", 18)],
+        )
+
+    async def test_sections_use_separate_watch_history_and_filter_candidates(self):
+        profile = SimpleNamespace(disliked_genres=["Horror"], movie_genres=[], show_genres=[])
+        db = SimpleNamespace(execute=AsyncMock(side_effect=[
+            SimpleNamespace(scalar_one_or_none=lambda: profile),
+            _Rows([(["Drama"], 3), (["Horror"], 20)]),
+            _Rows([(["Comedy"], 5)]),
+        ]))
+        movies = AsyncMock(return_value={"results": [
+            {"id": 1, "title": "Collected"}, {"id": 2, "title": "Dropped"},
+            {"id": 3, "title": "Watched"}, {"id": 4, "title": "Movie"},
+        ]})
+        shows = AsyncMock(return_value={"results": [
+            {"id": 5, "name": "Started"}, {"id": 6, "name": "Show"},
+        ]})
+
+        async def state(_db, _user_id, items):
+            for item in items:
+                item["watched"] = item["tmdb_id"] == 3
+                item["watch_started"] = item["tmdb_id"] == 5
+
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "get_user_metadata_language", AsyncMock(return_value="fr")),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=({2}, set()))),
+            patch.object(media_router, "_movie_library_ids", AsyncMock(return_value={1})),
+            patch.object(media_router, "_show_library_ids", AsyncMock(return_value=set())),
+            patch.object(media_router, "enrich_with_state", AsyncMock(side_effect=state)),
+            patch.object(media_router.tmdb, "discover_movies", movies),
+            patch.object(media_router.tmdb, "discover_shows", shows),
+        ):
+            result = await media_router.watched_genre_recommendations(db, SimpleNamespace(id=7))
+
+        movies.assert_awaited_once_with(genre_id=18, api_key="key", language="fr")
+        shows.assert_awaited_once_with(genre_id=35, api_key="key", language="fr")
+        self.assertEqual(
+            [(s["type"], s["genre"], [item["tmdb_id"] for item in s["results"]]) for s in result["sections"]],
+            [(MediaType.movie, "Drama", [4]), (MediaType.series, "Comedy", [6])],
+        )
+
+    async def test_no_watched_genres_skips_discovery(self):
+        db = SimpleNamespace(execute=AsyncMock(side_effect=[
+            SimpleNamespace(scalar_one_or_none=lambda: None), _Rows([]), _Rows([]),
+        ]))
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router.tmdb, "discover_movies", AsyncMock()) as discover,
+        ):
+            result = await media_router.watched_genre_recommendations(db, SimpleNamespace(id=7))
+        self.assertEqual(result, {"sections": []})
+        discover.assert_not_awaited()

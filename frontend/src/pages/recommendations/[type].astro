@@ -1,0 +1,63 @@
+---
+import Base from "../../layouts/Base.astro";
+import MediaCard from "../../components/MediaCard.astro";
+import { api, type MediaItem } from "../../lib/api";
+import { m } from "../../paraglide/messages.js";
+import { genreLabel } from "../../lib/labels";
+
+export const prerender = false;
+
+const { type } = Astro.params;
+if (type !== "movies" && type !== "shows") {
+  return Astro.rewrite("/404");
+}
+
+const { token } = Astro.locals;
+if (!token) {
+  return Astro.redirect("/login");
+}
+Astro.response.headers.set("Cache-Control", "no-store");
+
+let title = type === "movies" ? m.section_recommended_movies() : m.section_recommended_shows();
+const mediaType = type === "movies" ? "movie" : "series";
+const genreParam = Astro.url.searchParams.get("genre");
+let items: MediaItem[] = [];
+let loadFailed = false;
+try {
+  if (genreParam !== null) {
+    const data = await api.media.watchedGenreRecommendations(token);
+    const section = data.sections.find((entry) => entry.type === mediaType && String(entry.genre_id) === genreParam);
+    if (section) {
+      title = type === "movies"
+        ? m.section_watched_genre_movies({ genre: genreLabel(section.genre) })
+        : m.section_watched_genre_shows({ genre: genreLabel(section.genre) });
+      items = section.results;
+    }
+  } else {
+    const data = await api.media.recommended(token);
+    items = data.results.filter((item) => item.type === mediaType);
+  }
+} catch (error) {
+  console.error("Failed to load recommendations", error);
+  Astro.response.status = 502;
+  loadFailed = true;
+}
+---
+
+<Base title={title}>
+  <div class="max-w-screen-xl mx-auto">
+    <a href="/" class="text-xs font-bold text-zinc-500 hover:text-zinc-300 uppercase tracking-widest transition mb-3 inline-block">
+      {m.nav_home()}
+    </a>
+    <h1 class="page-title mb-10">{title}</h1>
+    {loadFailed ? (
+      <p class="text-zinc-400">{m.recommendations_load_failed()}</p>
+    ) : items.length === 0 ? (
+      <p class="text-zinc-500">{m.common_nothing_here_yet()}</p>
+    ) : (
+      <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-6">
+        {items.map((item) => <MediaCard item={item} />)}
+      </div>
+    )}
+  </div>
+</Base>
