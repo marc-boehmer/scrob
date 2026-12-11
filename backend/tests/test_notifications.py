@@ -33,6 +33,8 @@ class ReleaseAnnouncementTranslationTests(unittest.TestCase):
             "notifications15_announce_german_translation",
             "notifications16_followup_alerts",
             "nextuphome_visibility",
+            "nexthomehide_per_show",
+            "nextupmovies_announce",
         ):
             migration = importlib.import_module(f"migrations.versions.{module}")
             self.assertEqual(GERMAN_RELEASE_ANNOUNCEMENTS[migration.TITLE][0], migration.BODY)

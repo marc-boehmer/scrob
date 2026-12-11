@@ -187,6 +187,11 @@ class UserSettings(Base):
     minimalist_next_up : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     next_up_by_recent_watch : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     next_up_hidden_shows : Mapped[Optional[list[int]]] = mapped_column(JSONB, server_default="'[]'")
+    # Shows left out of the homepage Next Up section only (local Show.id values);
+    # unlike next_up_hidden_shows they still appear on the Next Up page.
+    # TMDB collection ids whose movies never appear in Next Up.
+    next_up_hidden_collections : Mapped[Optional[list[int]]] = mapped_column(JSONB, server_default="'[]'")
+    next_up_home_hidden_shows : Mapped[Optional[list[int]]] = mapped_column(JSONB, server_default="'[]'")
     # Dropped is stronger than hidden - unlike next_up_hidden_shows, dropped
     # items are also excluded from the Calendar and from Discover/
     # recommendations (#117). dropped_shows holds local Show.id values (same

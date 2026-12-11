@@ -163,6 +163,7 @@ Astro.response.headers.set("Cache-Control", "no-store");
         ? `/show/tvdb/${item.show_tvdb_id}/season/${item.season_number}/${item.episode_number}`
         : item.show_tmdb_id ? `/show/${item.show_tmdb_id}`
         : item.show_tvdb_id ? `/show/tvdb/${item.show_tvdb_id}`
+        : item.type === 'movie' && item.tmdb_id ? `/movie/${item.tmdb_id}`
         : item.tmdb_id ? `/media/${item.type}/${item.tmdb_id}` : '#';
 
     const originalPosterSrc = tmdbImageUrl(item.show_poster_path || item.poster_path, 'w500');
@@ -180,7 +181,20 @@ Astro.response.headers.set("Cache-Control", "no-store");
     // data-action="drop" on a data-card wrapper is all it needs, Base.astro's
     // own document-level click delegation picks it up with no per-button
     // binding here at all.
-    const hideBtn = item.show_id != null ? (isDropped ? `
+    const dropMovieBtn = item.type === 'movie' ? `
+      <button
+        data-card
+        data-media-type="movie"
+        data-action="drop"
+        data-collection-id="${esc(String(item.collection_id ?? ''))}"
+        data-media-id="${esc(String(item.id ?? ''))}"
+        data-tmdb-id="${esc(String(item.tmdb_id ?? ''))}"
+        data-dropped="false"
+        class="absolute top-1.5 right-1.5 z-10 w-7 h-7 rounded-lg flex items-center justify-center transition-all duration-200 cursor-pointer bg-zinc-950/80 border border-zinc-800 text-zinc-500 hover:text-rose-200 hover:border-rose-700 hover:bg-rose-900"
+        title="${esc(m.drop_movie_title())}"
+      >${DROP_ICON}</button>
+    ` : '';
+    const hideBtn = item.type === 'movie' ? dropMovieBtn : item.show_id != null ? (isDropped ? `
       <button
         class="nextup-undrop-btn absolute top-1.5 right-1.5 z-10 w-7 h-7 rounded-lg flex items-center justify-center transition-all duration-200 cursor-pointer bg-rose-900/60 border border-rose-600 text-rose-300 hover:bg-rose-700 hover:border-rose-500 hover:text-white"
         data-show-id="${esc(String(item.show_id))}"
@@ -199,6 +213,7 @@ Astro.response.headers.set("Cache-Control", "no-store");
         data-action="drop"
         data-show-id="${esc(String(item.show_id))}"
         data-dropped="false"
+        data-home-hidden="${item.next_up_home_hidden === true ? 'true' : 'false'}"
         class="absolute top-1.5 right-1.5 z-10 w-7 h-7 rounded-lg flex items-center justify-center transition-all duration-200 cursor-pointer bg-zinc-950/80 border border-zinc-800 text-zinc-500 hover:text-rose-200 hover:border-rose-700 hover:bg-rose-900"
         title="${esc(m.next_up_hide_or_drop())}"
       >${EYE_SLASH}</button>

@@ -1712,8 +1712,8 @@ export const api = {
     continueWatching: (token?: string) =>
       get<{ continue_watching: ContinueWatchingItem[] }>("/history/continue-watching", undefined, token),
 
-    nextUp: (token?: string, limit?: number, includeHidden?: boolean) =>
-      get<{ next_up: MediaItem[] }>("/history/next-up", { ...(limit ? { limit } : {}), ...(includeHidden ? { include_hidden: true } : {}) }, token),
+    nextUp: (token?: string, limit?: number, includeHidden?: boolean, home?: boolean) =>
+      get<{ next_up: MediaItem[] }>("/history/next-up", { ...(limit ? { limit } : {}), ...(includeHidden ? { include_hidden: true } : {}), ...(home ? { home: true } : {}) }, token),
 
     hideNextUp: (showId: number, token: string) =>
       post<{ status: string }>("/history/next-up/hide", { show_id: showId }, token),

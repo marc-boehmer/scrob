@@ -1378,14 +1378,143 @@ async def _drop_ghost_tvdb_candidates(
     return [m for m in candidates if m.id not in drop]
 
 
+_NEXT_UP_MOVIE_MIN_RATING = 5
+
+
+async def _next_up_collection_movies(db: AsyncSession, user_id: int, api_key: str | None, today: date) -> list[dict]:
+    """Released movies from a TMDB collection the user rated above
+    _NEXT_UP_MOVIE_MIN_RATING: the earliest unwatched, undropped part released
+    after the rated movie, one per collection. Best-effort - TMDB failures just
+    leave a collection out."""
+    if not check_tmdb_key(api_key):
+        return []
+    settings = (await db.execute(select(UserSettings).where(UserSettings.user_id == user_id))).scalar_one_or_none()
+    dropped_ids = set(settings.dropped_movies or []) if settings else set()
+    hidden_collections = set(settings.next_up_hidden_collections or []) if settings else set()
+    rated = (await db.execute(
+        select(Media.id, Media.tmdb_id, Media.tmdb_data, Media.release_date, func.max(Rating.rated_at))
+        .join(Rating, Rating.media_id == Media.id)
+        .where(Rating.user_id == user_id, Rating.season_number.is_(None),
+               Rating.rating > _NEXT_UP_MOVIE_MIN_RATING,
+               Media.media_type == MediaType.movie, Media.tmdb_id.is_not(None))
+        .group_by(Media.id)
+    )).all()
+    if not rated:
+        return []
+    watched_tmdb_ids = set((await db.execute(
+        select(Media.tmdb_id).distinct()
+        .join(WatchEvent, WatchEvent.media_id == Media.id)
+        .where(WatchEvent.user_id == user_id, WatchEvent.completed.is_(True),
+               Media.media_type == MediaType.movie, Media.tmdb_id.is_not(None))
+    )).scalars().all())
+    if dropped_ids:
+        watched_tmdb_ids |= set((await db.execute(
+            select(Media.tmdb_id).where(Media.id.in_(dropped_ids), Media.tmdb_id.is_not(None))
+        )).scalars().all())
+    sem = asyncio.Semaphore(5)
+
+    async def _collection_id(tmdb_id: int, data: dict | None) -> int | None:
+        if isinstance(data, dict) and "belongs_to_collection" in data:
+            return (data["belongs_to_collection"] or {}).get("id")
+        async with sem:
+            try:
+                data = await tmdb.get_movie_light(tmdb_id, api_key=api_key)
+            except Exception:
+                return None
+        return (data.get("belongs_to_collection") or {}).get("id")
+
+    collection_ids = await asyncio.gather(*(_collection_id(r[1], r[2]) for r in rated))
+    # collection id -> (earliest rated release date, latest rating time)
+    collections: dict[int, tuple[str, datetime]] = {}
+    for (_mid, _tid, _data, release, rated_at), cid in zip(rated, collection_ids):
+        if not cid or cid in hidden_collections:
+            continue
+        prev = collections.get(cid)
+        collections[cid] = (
+            min(prev[0], release or "") if prev else (release or ""),
+            max(prev[1], rated_at) if prev else rated_at,
+        )
+
+    async def _next_part(cid: int, after: str) -> dict | None:
+        async with sem:
+            try:
+                data = await tmdb.get_collection(cid, api_key=api_key)
+            except Exception:
+                return None
+        candidates = [
+            part for part in data.get("parts") or []
+            if isinstance(part.get("id"), int) and part["id"] not in watched_tmdb_ids
+            and _has_confirmed_air_date(part.get("release_date"), today)
+            and part["release_date"] > after
+        ]
+        return min(candidates, key=lambda part: part["release_date"], default=None)
+
+    parts = await asyncio.gather(*(_next_part(cid, after) for cid, (after, _) in collections.items()))
+    picked = [(part, at, cid) for part, (cid, (_, at)) in zip(parts, collections.items()) if part]
+    if not picked:
+        return []
+    local = {
+        m.tmdb_id: m for m in (await db.execute(
+            select(Media).where(Media.media_type == MediaType.movie,
+                                Media.tmdb_id.in_([part["id"] for part, _, _ in picked]))
+        )).scalars().all()
+    }
+    items = []
+    for part, rated_at, cid in picked:
+        media = local.get(part["id"])
+        if media:
+            item = _format_media_item(media)
+        else:
+            item = {
+                "id": None, "tmdb_id": part["id"], "tvdb_id": None, "imdb_id": None, "type": "movie",
+                "title": part.get("title"), "overview": part.get("overview"),
+                "poster_path": tmdb.poster_url(part.get("poster_path")),
+                "backdrop_path": tmdb.poster_url(part.get("backdrop_path"), size="original"),
+                "release_date": part.get("release_date"), "tmdb_rating": part.get("vote_average"),
+                "season_number": None, "episode_number": None, "runtime": None, "genres": [],
+                "library": None, "in_library": False, "show_id": None, "tvdb_sourced": False,
+            }
+        item["last_watched_at"] = rated_at.isoformat()
+        item["collection_id"] = cid
+        items.append(item)
+    if items:
+        await enrich_with_state(db, user_id, items)
+    return items
+
+
 @router.get("/next-up")
 async def get_next_up(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
     limit: int | None = None,
     include_hidden: bool = Query(False),
+    home: bool = Query(False),
 ):
-    """Next unwatched episode for each show the user is actively watching."""
+    """Next episodes plus released next movies of rated collections, newest activity first."""
+    result = await _get_next_up_episodes(db, current_user, limit, include_hidden, home)
+    try:
+        movies = await _next_up_collection_movies(
+            db, current_user.id, await get_user_tmdb_key(db, current_user.id), date.today()
+        )
+    except Exception:
+        logger.exception("Next Up collection movies failed for user %s", current_user.id)
+        movies = []
+    if not movies:
+        return result
+    items = sorted(result["next_up"] + movies, key=lambda i: i.get("last_watched_at") or "", reverse=True)
+    return {"next_up": items[:limit] if limit is not None else items}
+
+
+async def _get_next_up_episodes(
+    db: AsyncSession,
+    current_user: User,
+    limit: int | None,
+    include_hidden: bool,
+    home: bool,
+):
+    """Next unwatched episode for each show the user is actively watching.
+
+    home=true also drops the shows the user hid from the homepage section."""
     settings_result = await db.execute(select(UserSettings).where(UserSettings.user_id == current_user.id))
     settings = settings_result.scalar_one_or_none()
     dropped_show_ids = set(settings.dropped_shows or []) if settings else set()
@@ -1683,6 +1812,7 @@ async def get_next_up(
         completed_ids |= {row[0] for row in rewatch_completed_result.all()}
 
     hidden_set = set(settings.next_up_hidden_shows or []) if settings else set()
+    home_hidden_set = set(settings.next_up_home_hidden_shows or []) if settings else set()
 
     today = date.today()
     await _refresh_next_episode_air_dates(
@@ -1692,6 +1822,7 @@ async def get_next_up(
         m for m in next_per_show.values()
         if (by_recent or m.id not in completed_ids)
         and (include_hidden or (m.show_id not in hidden_set and m.show_id not in dropped_show_ids))
+        and not (home and m.show_id in home_hidden_set)
         # Don't surface an episode that hasn't aired yet — the immediately-next
         # episode for the show, not a later one, so we simply show nothing for
         # this show until it airs rather than skipping ahead. An episode with
@@ -1710,6 +1841,7 @@ async def get_next_up(
     items = [_format_media_item(m) for m in next_up]
     for item in items:
         item["next_up_hidden"] = item.get("show_id") in hidden_set
+        item["next_up_home_hidden"] = item.get("show_id") in home_hidden_set
         item["dropped"] = item.get("show_id") in dropped_show_ids
         show_stats = remaining_stats.get(item.get("show_id"))
         if show_stats:
@@ -1849,6 +1981,82 @@ async def unhide_next_up_show(
             hidden.remove(show_id)
             settings.next_up_hidden_shows = hidden
             flag_modified(settings, "next_up_hidden_shows")
+            await db.commit()
+    return {"status": "ok"}
+
+
+@router.post("/next-up/home-hide")
+async def hide_next_up_show_from_home(
+    body: NextUpHideRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    settings_result = await db.execute(select(UserSettings).where(UserSettings.user_id == current_user.id))
+    settings = settings_result.scalar_one_or_none()
+    if not settings:
+        raise HTTPException(status_code=404, detail="Settings not found")
+    hidden = list(settings.next_up_home_hidden_shows or [])
+    if body.show_id not in hidden:
+        hidden.append(body.show_id)
+        settings.next_up_home_hidden_shows = hidden
+        flag_modified(settings, "next_up_home_hidden_shows")
+        await db.commit()
+    return {"status": "ok"}
+
+
+@router.delete("/next-up/home-hide")
+async def unhide_next_up_show_from_home(
+    show_id: int = Query(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    settings_result = await db.execute(select(UserSettings).where(UserSettings.user_id == current_user.id))
+    settings = settings_result.scalar_one_or_none()
+    if settings:
+        hidden = list(settings.next_up_home_hidden_shows or [])
+        if show_id in hidden:
+            hidden.remove(show_id)
+            settings.next_up_home_hidden_shows = hidden
+            flag_modified(settings, "next_up_home_hidden_shows")
+            await db.commit()
+    return {"status": "ok"}
+
+
+class NextUpCollectionHideRequest(BaseModel):
+    collection_id: int
+
+
+@router.post("/next-up/collection-hide")
+async def hide_next_up_collection(
+    body: NextUpCollectionHideRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    settings = (await db.execute(select(UserSettings).where(UserSettings.user_id == current_user.id))).scalar_one_or_none()
+    if not settings:
+        raise HTTPException(status_code=404, detail="Settings not found")
+    hidden = list(settings.next_up_hidden_collections or [])
+    if body.collection_id not in hidden:
+        hidden.append(body.collection_id)
+        settings.next_up_hidden_collections = hidden
+        flag_modified(settings, "next_up_hidden_collections")
+        await db.commit()
+    return {"status": "ok"}
+
+
+@router.delete("/next-up/collection-hide")
+async def unhide_next_up_collection(
+    collection_id: int = Query(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    settings = (await db.execute(select(UserSettings).where(UserSettings.user_id == current_user.id))).scalar_one_or_none()
+    if settings:
+        hidden = list(settings.next_up_hidden_collections or [])
+        if collection_id in hidden:
+            hidden.remove(collection_id)
+            settings.next_up_hidden_collections = hidden
+            flag_modified(settings, "next_up_hidden_collections")
             await db.commit()
     return {"status": "ok"}
 

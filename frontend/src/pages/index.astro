@@ -39,7 +39,7 @@ if (token) {
     api.media.recentlyAdded("episode", token),
     api.history.continueWatching(token),
     settings?.show_next_up_home !== false
-      ? api.history.nextUp(token, 10)
+      ? api.history.nextUp(token, 10, false, true)
       : Promise.resolve({ next_up: [] }),
     api.media.recommended(token),
     api.media.watchedGenreRecommendations(token),
@@ -192,7 +192,9 @@ const discoverBackdropUrl = discoverPick?.backdrop_path
       </div>
       <div class="flex gap-3 overflow-x-auto pb-3 scrollbar-none -mx-6 px-6 md:mx-0 md:px-0">
         {nextUp.map((item) => (
-          <div class="flex-shrink-0 w-56"><EpisodeCard item={item} /></div>
+          item.type === "movie"
+            ? <div class="flex-shrink-0 w-40"><MediaCard item={item} /></div>
+            : <div class="flex-shrink-0 w-56"><EpisodeCard item={item} /></div>
         ))}
       </div>
     </section>
@@ -201,7 +203,9 @@ const discoverBackdropUrl = discoverPick?.backdrop_path
   {nextUp.length > 0 && !settings?.minimalist_next_up && (() => {
     const hero = nextUp[0];
     const rest = nextUp.slice(1);
-    const heroHref = episodeHref(hero) ?? `/media/${hero.type}/${hero.tmdb_id}`;
+    const heroHref = hero.type === "movie"
+      ? `/movie/${hero.tmdb_id}`
+      : episodeHref(hero) ?? `/media/${hero.type}/${hero.tmdb_id}`;
     const episodeLabel = hero.season_number != null && hero.episode_number != null
       ? m.home_episode_label({ season: hero.season_number, episode: hero.episode_number })
       : null;

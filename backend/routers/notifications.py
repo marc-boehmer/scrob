@@ -28,6 +28,23 @@ RELEASE_ANNOUNCEMENT = "release_announcement"
 logger = logging.getLogger(__name__)
 
 GERMAN_RELEASE_ANNOUNCEMENTS = {
+    "Next Up now includes movie sequels": (
+        "When a movie in a collection that you rated above 5 has a newer part that is already released "
+        "and unwatched, it now appears in Next Up on your homepage and on the Next Up page. "
+        "Use the button on its card to drop the movie, or to stop a whole collection from appearing in Next Up.",
+        "Als Nächstes zeigt jetzt Film-Fortsetzungen",
+        "Wenn ein Film aus einer Reihe, die du mit mehr als 5 bewertet hast, einen neueren Teil hat, der bereits "
+        "erschienen und ungesehen ist, erscheint er jetzt unter Als Nächstes auf deiner Startseite und auf der Seite Als Nächstes. "
+        "Mit der Schaltfläche auf der Karte kannst du den Film abbrechen oder eine ganze Reihe von Als Nächstes ausschließen.",
+    ),
+    "Hide individual shows from Next Up on your homepage": (
+        "Use the hide button on a show in the Next Up page to remove it from the homepage "
+        "Next Up section only. It stays on the Next Up page, where you can show it on the homepage again.",
+        "Einzelne Serien unter „Als Nächstes“ auf der Startseite ausblenden",
+        "Mit der Ausblenden-Schaltfläche einer Serie auf der Seite Als Nächstes entfernst du sie nur aus dem "
+        "Bereich Als Nächstes auf der Startseite. Sie bleibt auf der Seite Als Nächstes, wo du sie wieder "
+        "auf der Startseite anzeigen kannst.",
+    ),
     "Choose whether Next Up appears on your homepage": (
         "You can now hide Next Up on your homepage in Display Settings. "
         "The Next Up page remains available from Settings.",
