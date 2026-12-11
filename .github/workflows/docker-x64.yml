@@ -58,6 +58,8 @@ jobs:
           context: .
           file: Dockerfile
           platforms: linux/amd64
+          build-args: |
+            APP_VERSION=${{ github.ref_type == 'tag' && github.ref_name || format('main-{0}', github.sha) }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -83,6 +85,8 @@ jobs:
           context: .
           file: Dockerfile.omnibus
           platforms: linux/amd64
+          build-args: |
+            APP_VERSION=${{ github.ref_type == 'tag' && github.ref_name || format('main-{0}', github.sha) }}
           push: true
           tags: ${{ steps.meta-omnibus.outputs.tags }}
           labels: ${{ steps.meta-omnibus.outputs.labels }}

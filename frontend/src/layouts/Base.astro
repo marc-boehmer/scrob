@@ -1129,6 +1129,32 @@ const bottomNavItem = (active: boolean) =>
         loadNotifications();
       });
 
+      // Pop up unread release notes right away; marking them read stops repeats.
+      const showUnreadAnnouncement = async () => {
+        try {
+          const res = await fetch('/api/proxy/notifications', { headers: authHeaders() });
+          if (!res.ok) return;
+          const data = await res.json();
+          const unread: NotifItem[] = (data.notifications ?? []).filter(
+            (n: NotifItem) => n.type === 'release_announcement' && !n.is_read && n.announcement,
+          );
+          const latest = unread[0];
+          const version = document.getElementById('release-announcement-version');
+          const title = document.getElementById('release-announcement-title');
+          const body = document.getElementById('release-announcement-body');
+          if (!latest?.announcement || !version || !title || !body || !announcementModal) return;
+          version.textContent = `Version ${latest.announcement.version}`;
+          title.textContent = latest.announcement.title;
+          body.textContent = latest.announcement.body;
+          announcementModal.classList.remove('hidden');
+          await Promise.all(unread.map((n) =>
+            fetch(`/api/proxy/notifications/${n.id}/read`, { method: 'POST', headers: authHeaders(), keepalive: true }),
+          ));
+          refreshUnread();
+        } catch {}
+      };
+
+      showUnreadAnnouncement();
       refreshUnread();
       setInterval(() => { if (!document.hidden) refreshUnread(); }, 60_000);
     </script>
