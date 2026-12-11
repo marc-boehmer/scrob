@@ -557,6 +557,7 @@ export interface UserSettings {
   ui_language: string | null;
   use_hls_player: boolean;
   show_play_button: boolean;
+  show_next_up_home: boolean;
   shuffle_next_up: boolean;
   minimalist_next_up: boolean;
   next_up_by_recent_watch: boolean;
@@ -1590,6 +1591,11 @@ export const api = {
 
     recommended: (token?: string) =>
       get<{ results: MediaItem[] }>("/media/recommended", {}, token),
+
+    watchedGenreRecommendations: (token?: string) =>
+      get<{ sections: { type: "movie" | "series"; genre: string; genre_id: number; results: MediaItem[] }[] }>(
+        "/media/watched-genre-recommendations", {}, token
+      ),
 
     forYou: (token?: string) =>
       get<{ results: MediaItem[] }>("/media/for-you", {}, token),

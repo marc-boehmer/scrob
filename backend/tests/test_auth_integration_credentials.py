@@ -361,6 +361,31 @@ class _SettingsFakeDB:
         pass
 
 
+class NextUpHomeSettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_visibility_can_be_disabled_and_enabled(self) -> None:
+        from models.users import UserSettings
+
+        settings = UserSettings(user_id=1, show_next_up_home=True)
+        user = SimpleNamespace(id=1)
+        for enabled in (False, True):
+            db = _SettingsFakeDB(settings)
+            response = await auth.update_user_settings(
+                schemas.UserSettings(show_next_up_home=enabled), db=db, current_user=user
+            )
+            self.assertIs(settings.show_next_up_home, enabled)
+            self.assertIs(response.show_next_up_home, enabled)
+            db.commit.assert_awaited_once()
+            fetched = await auth.get_user_settings(db=_SettingsFakeDB(settings), current_user=user)
+            self.assertIs(fetched.show_next_up_home, enabled)
+
+    def test_database_default_preserves_existing_homepage(self) -> None:
+        from models.users import UserSettings
+
+        column = UserSettings.__table__.c.show_next_up_home
+        self.assertFalse(column.nullable)
+        self.assertEqual(column.server_default.arg, "true")
+
+
 class UpdateUserSettingsBingebaseWebhookUrlValidationTests(unittest.IsolatedAsyncioTestCase):
     """Regression test: bingebase_webhook_url is posted to on every playback
     event with no validation at all, unlike every other user-supplied service

@@ -28,6 +28,13 @@ RELEASE_ANNOUNCEMENT = "release_announcement"
 logger = logging.getLogger(__name__)
 
 GERMAN_RELEASE_ANNOUNCEMENTS = {
+    "Choose whether Next Up appears on your homepage": (
+        "You can now hide Next Up on your homepage in Display Settings. "
+        "The Next Up page remains available from Settings.",
+        "Als Nächstes auf der Startseite ein- oder ausblenden",
+        "Du kannst Als Nächstes jetzt in den Anzeigeeinstellungen auf deiner Startseite "
+        "ausblenden. Die Seite Als Nächstes bleibt über die Einstellungen erreichbar.",
+    ),
     "Release notes are now in Scrob": (
         "Scrob now has in-app release announcements. When a new version is deployed, "
         "you can read what's changed by opening its notification from the bell menu.",

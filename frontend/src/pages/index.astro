@@ -9,6 +9,7 @@ import { formatEpisodesLeft } from "../lib/media-format";
 import { episodeHref } from "../lib/episodeHref";
 import { m } from "../paraglide/messages.js";
 import { formatRating } from "../lib/format";
+import { genreLabel } from "../lib/labels";
 
 const { token, user } = Astro.locals;
 Astro.response.headers.set("Cache-Control", "no-store");
@@ -29,13 +30,19 @@ let recentMovies: { results: MediaItem[] } = { results: [] };
 let recentShows: { results: MediaItem[] } = { results: [] };
 let continueWatching: ContinueWatchingItem[] = [];
 let nextUp: MediaItem[] = [];
+let recommended: MediaItem[] = [];
+let genreSections: Awaited<ReturnType<typeof api.media.watchedGenreRecommendations>>["sections"] = [];
 
 if (token) {
   const results = await Promise.allSettled([
     api.media.recentlyAdded("movie", token),
     api.media.recentlyAdded("episode", token),
     api.history.continueWatching(token),
-    api.history.nextUp(token, 10),
+    settings?.show_next_up_home !== false
+      ? api.history.nextUp(token, 10)
+      : Promise.resolve({ next_up: [] }),
+    api.media.recommended(token),
+    api.media.watchedGenreRecommendations(token),
   ]);
 
   if (results[0].status === "fulfilled") recentMovies = results[0].value;
@@ -52,7 +59,14 @@ if (token) {
     }
     nextUp = raw;
   }
+  if (results[4].status === "fulfilled") recommended = results[4].value?.results ?? [];
+  else console.error("Failed to load homepage recommendations", results[4].reason);
+  if (results[5].status === "fulfilled") genreSections = results[5].value.sections;
+  else console.error("Failed to load watched genre recommendations", results[5].reason);
 }
+
+const recommendedMovies = recommended.filter((item) => item.type === "movie");
+const recommendedShows = recommended.filter((item) => item.type === "series");
 
 // Anonymous visitors never have a Next Up hero (it's inherently personal),
 // which leaves a gap at the top of the page - fill it with a Trending Shows
@@ -266,6 +280,32 @@ const discoverBackdropUrl = discoverPick?.backdrop_path
       </div>
     </section>
   )}
+
+  {recommendedMovies.length > 0 && (
+    <MediaRow
+      title={m.section_recommended_movies()}
+      items={recommendedMovies.slice(0, 12)}
+      href="/recommendations/movies"
+    />
+  )}
+
+  {recommendedShows.length > 0 && (
+    <MediaRow
+      title={m.section_recommended_shows()}
+      items={recommendedShows.slice(0, 12)}
+      href="/recommendations/shows"
+    />
+  )}
+
+  {genreSections.map((section) => (
+    <MediaRow
+      title={section.type === "movie"
+        ? m.section_watched_genre_movies({ genre: genreLabel(section.genre) })
+        : m.section_watched_genre_shows({ genre: genreLabel(section.genre) })}
+      items={section.results.slice(0, 12)}
+      href={`/recommendations/${section.type === "movie" ? "movies" : "shows"}?genre=${section.genre_id}`}
+    />
+  ))}
 
   {recentMovies.results?.length > 0 && (
     <section class="mb-16">

@@ -3106,12 +3106,111 @@ async def new_episodes(
         return {"results": []}
 
 
+def _top_watched_genres(rows, genre_ids: dict[str, int], disliked: set[str]) -> list[tuple[str, int]]:
+    counts: dict[str, int] = {}
+    for genres, plays in rows:
+        if not isinstance(genres, list):
+            continue
+        names = set()
+        for genre in genres:
+            name = genre.get("name") if isinstance(genre, dict) else genre
+            if isinstance(name, str):
+                names.add(name)
+        for name in names:
+            if name in genre_ids and name not in disliked:
+                counts[name] = counts.get(name, 0) + plays
+    return [(name, genre_ids[name]) for name in sorted(counts, key=lambda n: (-counts[n], n))[:2]]
 
+
+@router.get("/watched-genre-recommendations")
+async def watched_genre_recommendations(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    tmdb_key = await get_user_tmdb_key(db, current_user.id)
+    if not check_tmdb_key(tmdb_key):
+        return {"sections": []}
+
+    profile = (await db.execute(
+        select(UserProfileData).where(UserProfileData.user_id == current_user.id)
+    )).scalar_one_or_none()
+    disliked = set(profile.disliked_genres or []) if profile else set()
+    movie_rows = (await db.execute(
+        select(Media.tmdb_data["genres"], func.count(WatchEvent.id))
+        .join(WatchEvent, WatchEvent.media_id == Media.id)
+        .where(
+            WatchEvent.user_id == current_user.id, WatchEvent.completed.is_(True),
+            Media.media_type == MediaType.movie, Media.tmdb_data["genres"].isnot(None),
+        )
+        .group_by(Media.id)
+    )).all()
+    show_rows = (await db.execute(
+        select(ShowModel.tmdb_data["genres"], func.count(WatchEvent.id))
+        .join(Media, Media.show_id == ShowModel.id)
+        .join(WatchEvent, WatchEvent.media_id == Media.id)
+        .where(
+            WatchEvent.user_id == current_user.id, WatchEvent.completed.is_(True),
+            Media.media_type == MediaType.episode, ShowModel.tmdb_data["genres"].isnot(None),
+        )
+        .group_by(ShowModel.id)
+    )).all()
+    genres = [
+        (MediaType.movie, name, genre_id)
+        for name, genre_id in _top_watched_genres(movie_rows, MOVIE_GENRE_IDS, disliked)
+    ] + [
+        (MediaType.series, name, genre_id)
+        for name, genre_id in _top_watched_genres(show_rows, TV_GENRE_IDS, disliked)
+    ]
+    if not genres:
+        return {"sections": []}
+
+    language = await get_user_metadata_language(db, current_user.id)
+    requests = [
+        (tmdb.discover_movies if kind == MediaType.movie else tmdb.discover_shows)(
+            genre_id=genre_id, api_key=tmdb_key, language=language
+        )
+        for kind, _, genre_id in genres
+    ]
+    responses = await asyncio.gather(*requests, return_exceptions=True)
+    dropped_movies, dropped_shows = await _dropped_tmdb_ids(db, current_user.id)
+    sections = []
+    failures = 0
+    for (kind, name, genre_id), response in zip(genres, responses):
+        if isinstance(response, BaseException):
+            if not isinstance(response, Exception):
+                raise response
+            failures += 1
+            logger.error("Failed to fetch %s genre recommendations for %s: %s", kind.value, name, response)
+            continue
+        liked = set((profile.movie_genres if kind == MediaType.movie else profile.show_genres) or []) if profile else set()
+        raw = _filter_disliked(
+            response.get("results", []), disliked, liked,
+            MOVIE_GENRE_NAMES if kind == MediaType.movie else TV_GENRE_NAMES,
+        )
+        ids = [item["id"] for item in raw if item.get("id")]
+        if not ids:
+            continue
+        library = await (_movie_library_ids if kind == MediaType.movie else _show_library_ids)(db, current_user.id, ids)
+        items = (_enrich_movie_list if kind == MediaType.movie else _enrich_show_list)(raw, library)
+        await enrich_with_state(db, current_user.id, items)
+        dropped = dropped_movies if kind == MediaType.movie else dropped_shows
+        items = [
+            item for item in items
+            if item["tmdb_id"] not in library and item["tmdb_id"] not in dropped
+            and not item.get("watched") and not item.get("watch_started")
+        ]
+        if items:
+            sections.append({"type": kind, "genre": name, "genre_id": genre_id, "results": items})
+    if failures == len(genres):
+        raise HTTPException(status_code=502, detail="Failed to fetch genre recommendations from TMDB")
+    return {"sections": sections}
+
+
+@router.get("/recommended")
 async def recommended(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    import random
     from models.profile import UserProfileData
     tmdb_key = await get_user_tmdb_key(db, current_user.id)
     if not check_tmdb_key(tmdb_key):
@@ -3123,7 +3222,7 @@ async def recommended(
     _rec_movie_liked: set[str] = set(_rec_profile.movie_genres or []) if _rec_profile else set()
     _rec_show_liked: set[str] = set(_rec_profile.show_genres or []) if _rec_profile else set()
 
-    # Bulk-load all collected IDs for filtering later
+    # Keep recommendations out of the user's existing collection.
     all_movie_ids_q = await db.execute(
         select(Media.tmdb_id)
         .join(Collection, Collection.media_id == Media.id)
@@ -3141,42 +3240,83 @@ async def recommended(
     )
     all_collected_show_ids: set[int] = {row[0] for row in all_show_ids_q.all()}
 
-    if not all_collected_movie_ids and not all_collected_show_ids:
-        return {"results": []}
-
     # Dropped items must never come back as a recommendation (#117) - kept as
-    # their own set rather than folded into all_collected_*_ids, which is
-    # also used below to pick seed items and would wrongly exclude every
-    # collected (non-dropped) item as a seed if merged.
+    # their own set so dropped titles are neither recommendation candidates
+    # nor seeds.
     dropped_movie_tmdb_ids, dropped_show_tmdb_ids = await _dropped_tmdb_ids(db, current_user.id)
 
-    # Sample seed items from most recently added
-    recent_movies_q = await db.execute(
-        select(Media.tmdb_id)
-        .join(Collection, Collection.media_id == Media.id)
-        .where(Collection.user_id == current_user.id, Media.media_type == MediaType.movie)
-        .order_by(Collection.added_at.desc())
-        .limit(10)
+    rated_q = await db.execute(
+        select(Media.tmdb_id, Media.media_type)
+        .join(Rating, Rating.media_id == Media.id)
+        .where(
+            Rating.user_id == current_user.id,
+            Rating.rating.is_not(None),
+            Rating.season_number.is_(None),
+            Media.media_type.in_((MediaType.movie, MediaType.series)),
+            Media.tmdb_id.is_not(None),
+        )
+        .order_by(Rating.rating.desc(), Rating.rated_at.desc())
+        .limit(30)
     )
-    recent_movie_ids = [row[0] for row in recent_movies_q.all() if row[0] not in dropped_movie_tmdb_ids]
+    rated_movie_ids: list[int] = []
+    rated_show_ids: list[int] = []
+    for tmdb_id, media_type in rated_q.all():
+        target = rated_movie_ids if media_type == MediaType.movie else rated_show_ids
+        if tmdb_id not in (dropped_movie_tmdb_ids if media_type == MediaType.movie else dropped_show_tmdb_ids):
+            target.append(tmdb_id)
 
-    recent_shows_q = await db.execute(
+    watched_movies_q = await db.execute(
+        select(Media.tmdb_id)
+        .join(WatchEvent, WatchEvent.media_id == Media.id)
+        .where(
+            WatchEvent.user_id == current_user.id,
+            WatchEvent.completed.is_(True),
+            Media.media_type == MediaType.movie,
+            Media.tmdb_id.is_not(None),
+        )
+        .group_by(Media.tmdb_id)
+        .order_by(func.max(WatchEvent.watched_at).desc().nullslast())
+        .limit(20)
+    )
+    watched_movie_ids = [
+        row[0] for row in watched_movies_q.all()
+        if row[0] not in dropped_movie_tmdb_ids
+    ]
+
+    watched_shows_q = await db.execute(
         select(ShowModel.tmdb_id)
         .join(Media, Media.show_id == ShowModel.id)
-        .join(Collection, Collection.media_id == Media.id)
-        .where(Collection.user_id == current_user.id)
-        .order_by(Collection.added_at.desc())
-        .distinct()
-        .limit(5)
+        .join(WatchEvent, WatchEvent.media_id == Media.id)
+        .where(
+            WatchEvent.user_id == current_user.id,
+            WatchEvent.completed.is_(True),
+            Media.media_type == MediaType.episode,
+            or_(Media.season_number.is_(None), Media.season_number != 0),
+            ShowModel.tmdb_id.is_not(None),
+        )
+        .group_by(ShowModel.tmdb_id)
+        .order_by(func.max(WatchEvent.watched_at).desc().nullslast())
+        .limit(20)
     )
-    recent_show_ids = [row[0] for row in recent_shows_q.all() if row[0] not in dropped_show_tmdb_ids]
+    watched_show_ids = [
+        row[0] for row in watched_shows_q.all()
+        if row[0] not in dropped_show_tmdb_ids
+    ]
 
-    seed_movies = random.sample(recent_movie_ids, min(3, len(recent_movie_ids)))
-    seed_shows = random.sample(recent_show_ids, min(2, len(recent_show_ids)))
+    # Highest-rated titles lead; recent completed watches fill any remaining
+    # seed slots. This also supports users who have not rated anything yet.
+    seed_movies = list(dict.fromkeys(
+        rated_movie_ids[:2] + watched_movie_ids[:1] + rated_movie_ids[2:] + watched_movie_ids[1:]
+    ))[:3]
+    seed_shows = list(dict.fromkeys(
+        rated_show_ids[:1] + watched_show_ids[:1] + rated_show_ids[1:] + watched_show_ids[1:]
+    ))[:2]
+    if not seed_movies and not seed_shows:
+        return {"results": []}
 
     semaphore = asyncio.Semaphore(10)
 
-    async def fetch_recs(tmdb_id: int, is_show: bool) -> list[dict]:
+    async def fetch_recs(tmdb_id: int, is_show: bool) -> list[dict] | None:
         async with semaphore:
             try:
                 if is_show:
@@ -3185,27 +3325,33 @@ async def recommended(
                     data = await tmdb.get_movie_recommendations(tmdb_id, api_key=tmdb_key)
                 return data.get("results", [])
             except Exception:
-                return []
+                logger.exception("Failed to fetch TMDB recommendations for %s %s", "show" if is_show else "movie", tmdb_id)
+                return None
 
     all_results = await asyncio.gather(
         *[fetch_recs(mid, False) for mid in seed_movies],
         *[fetch_recs(sid, True) for sid in seed_shows],
     )
+    if all(batch is None for batch in all_results):
+        raise HTTPException(status_code=502, detail="Failed to fetch recommendations from TMDB")
 
-    seen: set[int] = set()
+    seen: set[tuple[bool, int]] = set()
     enriched: list[dict] = []
     n_movies = len(seed_movies)
 
     for i, batch in enumerate(all_results):
+        if batch is None:
+            continue
         is_show = i >= n_movies
         name_map = TV_GENRE_NAMES if is_show else MOVIE_GENRE_NAMES
         liked_set = _rec_show_liked if is_show else _rec_movie_liked
         filtered_batch = _filter_disliked(batch, _rec_disliked, liked_set, name_map)
         for item in filtered_batch:
             tmdb_id = item.get("id")
-            if not tmdb_id or tmdb_id in seen:
+            key = (is_show, tmdb_id)
+            if not tmdb_id or key in seen:
                 continue
-            seen.add(tmdb_id)
+            seen.add(key)
             if is_show and (tmdb_id in all_collected_show_ids or tmdb_id in dropped_show_tmdb_ids):
                 continue
             if not is_show and (tmdb_id in all_collected_movie_ids or tmdb_id in dropped_movie_tmdb_ids):
@@ -3235,9 +3381,17 @@ async def recommended(
                     "adult": item.get("adult", False),
                 })
 
-    random.shuffle(enriched)
-    final = enriched[:20]
-    await enrich_with_state(db, current_user.id, final)
+    await enrich_with_state(db, current_user.id, enriched)
+    final = [
+        item for item in enriched
+        if not item.get("watched")
+        and item.get("tmdb_id") not in (
+            all_collected_show_ids if item.get("type") == MediaType.series else all_collected_movie_ids
+        )
+        and item.get("tmdb_id") not in (
+            dropped_show_tmdb_ids if item.get("type") == MediaType.series else dropped_movie_tmdb_ids
+        )
+    ]
     return {"results": final}
 
 

@@ -238,6 +238,7 @@ class UserSettings(BaseModel):
     time_format_24h: Optional[bool] = None
     use_hls_player: Optional[bool] = None
     show_play_button: Optional[bool] = None
+    show_next_up_home: Optional[bool] = None
     shuffle_next_up: Optional[bool] = None
     minimalist_next_up: Optional[bool] = None
     next_up_by_recent_watch: Optional[bool] = None

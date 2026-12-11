@@ -245,6 +245,24 @@ try {
         <div class="space-y-6">
           <div class="flex items-start justify-between gap-6 p-4 bg-zinc-900/60 rounded-xl border border-zinc-800">
             <div>
+              <p class="text-sm font-semibold text-zinc-100 mb-1">{m.settings_show_next_up_home()}</p>
+              <p class="text-xs text-zinc-400">{m.settings_show_next_up_home_desc()}</p>
+              <a href="/next-up" class="inline-block mt-2 text-xs text-blue-400 hover:text-blue-300">{m.section_next_up()} &rarr;</a>
+            </div>
+            <label class="relative inline-flex items-center shrink-0 cursor-pointer mt-0.5">
+              <input
+                type="checkbox"
+                name="show_next_up_home"
+                id="show-next-up-home-toggle"
+                aria-label={m.settings_show_next_up_home()}
+                class="sr-only peer"
+                checked={settings.show_next_up_home !== false}
+              />
+              <div class="w-11 h-6 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-500"></div>
+            </label>
+          </div>
+          <div class="flex items-start justify-between gap-6 p-4 bg-zinc-900/60 rounded-xl border border-zinc-800">
+            <div>
               <p class="text-sm font-semibold text-zinc-100 mb-1">{m.settings_shuffle_next_up()}</p>
               <p class="text-xs text-zinc-400">{m.settings_randomize_the_order_of_the_next()}</p>
             </div>
@@ -2256,6 +2274,28 @@ try {
         showMessage(err.message || m.settings_episode_order_start_failed(), 'error');
         applyEpisodeOrderBtn.disabled = false;
         applyEpisodeOrderBtn.textContent = m.settings_episode_order_apply();
+      }
+    });
+  }
+
+  const showNextUpHomeToggle = document.getElementById('show-next-up-home-toggle') as HTMLInputElement | null;
+  if (showNextUpHomeToggle) {
+    showNextUpHomeToggle.addEventListener('change', async () => {
+      const selected = showNextUpHomeToggle.checked;
+      showNextUpHomeToggle.disabled = true;
+      try {
+        const tok = (document.getElementById('app-data') as HTMLElement | null)?.dataset.token ?? '';
+        const res = await fetch('/api/proxy/auth/settings', {
+          method: 'PATCH',
+          headers: { 'Authorization': `Bearer ${tok}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ show_next_up_home: selected }),
+        });
+        if (!res.ok) throw new Error(m.common_save_failed());
+      } catch {
+        showNextUpHomeToggle.checked = !selected;
+        showMessage(m.common_save_failed(), 'error');
+      } finally {
+        showNextUpHomeToggle.disabled = false;
       }
     });
   }
