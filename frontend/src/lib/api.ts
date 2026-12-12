@@ -1592,6 +1592,9 @@ export const api = {
     recommended: (token?: string) =>
       get<{ results: MediaItem[] }>("/media/recommended", {}, token),
 
+    friendRecommendations: (token?: string) =>
+      get<{ results: MediaItem[] }>("/media/friend-recommendations", {}, token),
+
     watchedGenreRecommendations: (token?: string) =>
       get<{ sections: { type: "movie" | "series"; genre: string; genre_id: number; results: MediaItem[] }[] }>(
         "/media/watched-genre-recommendations", {}, token

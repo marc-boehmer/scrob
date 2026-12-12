@@ -31,6 +31,7 @@ let recentShows: { results: MediaItem[] } = { results: [] };
 let continueWatching: ContinueWatchingItem[] = [];
 let nextUp: MediaItem[] = [];
 let recommended: MediaItem[] = [];
+let friendRecommended: MediaItem[] = [];
 let genreSections: Awaited<ReturnType<typeof api.media.watchedGenreRecommendations>>["sections"] = [];
 
 if (token) {
@@ -42,6 +43,7 @@ if (token) {
       ? api.history.nextUp(token, 10, false, true)
       : Promise.resolve({ next_up: [] }),
     api.media.recommended(token),
+    api.media.friendRecommendations(token),
     api.media.watchedGenreRecommendations(token),
   ]);
 
@@ -61,8 +63,10 @@ if (token) {
   }
   if (results[4].status === "fulfilled") recommended = results[4].value?.results ?? [];
   else console.error("Failed to load homepage recommendations", results[4].reason);
-  if (results[5].status === "fulfilled") genreSections = results[5].value.sections;
-  else console.error("Failed to load watched genre recommendations", results[5].reason);
+  if (results[5].status === "fulfilled") friendRecommended = results[5].value?.results ?? [];
+  else console.error("Failed to load friend recommendations", results[5].reason);
+  if (results[6].status === "fulfilled") genreSections = results[6].value.sections;
+  else console.error("Failed to load watched genre recommendations", results[6].reason);
 }
 
 const recommendedMovies = recommended.filter((item) => item.type === "movie");
@@ -289,6 +293,14 @@ const discoverBackdropUrl = discoverPick?.backdrop_path
     <MediaRow
       title={m.section_recommended_movies()}
       items={recommendedMovies.slice(0, 12)}
+      href="/recommendations/movies"
+    />
+  )}
+
+  {friendRecommended.length > 0 && (
+    <MediaRow
+      title={m.section_friend_rated_movies()}
+      items={friendRecommended.slice(0, 12)}
       href="/recommendations/movies"
     />
   )}

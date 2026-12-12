@@ -36,6 +36,14 @@ try {
   } else {
     const data = await api.media.recommended(token);
     items = data.results.filter((item) => item.type === mediaType);
+    if (mediaType === "movie") {
+      const friends = await api.media.friendRecommendations(token);
+      const seen = new Set(items.map((item) => item.tmdb_id));
+      items = [
+        ...friends.results.filter((item) => !seen.has(item.tmdb_id)),
+        ...items,
+      ];
+    }
   }
 } catch (error) {
   console.error("Failed to load recommendations", error);

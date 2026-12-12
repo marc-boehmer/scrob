@@ -470,6 +470,7 @@
   "section_recommended_for_you": "Empfehlungen für dich",
   "section_recommended_movies": "Filmempfehlungen",
   "section_recommended_shows": "Serienempfehlungen",
+  "section_friend_rated_movies": "Von Freunden hoch bewertet",
   "section_watched_genre_movies": "{genre}-Filme für dich",
   "section_watched_genre_shows": "{genre}-Serien für dich",
   "recommendations_load_failed": "Deine Empfehlungen konnten nicht geladen werden. Bitte versuche es erneut.",

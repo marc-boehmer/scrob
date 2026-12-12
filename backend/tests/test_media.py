@@ -424,6 +424,41 @@ class PersonalizedRecommendationsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(movies, list(range(100, 125)))
         self.assertEqual(shows, list(range(200, 225)))
 
+    async def test_friend_recommendations_include_high_ratings_and_exclude_known_titles(self):
+        from datetime import datetime
+
+        media = SimpleNamespace(
+            id=51,
+            tmdb_id=501,
+            title="Friend Favorite",
+            poster_path="/poster.jpg",
+            backdrop_path="/backdrop.jpg",
+            release_date="2024-01-01",
+            tmdb_rating=8.2,
+            adult=False,
+        )
+        rating = SimpleNamespace(rating=9.0, rated_at=datetime(2024, 1, 2))
+        db = SimpleNamespace(execute=AsyncMock(side_effect=[
+            SimpleNamespace(all=lambda: [(rating, media, None)]),
+            SimpleNamespace(all=lambda: [(502,)]),
+        ]))
+
+        with (
+            patch.object(media_router, "friend_ids", AsyncMock(return_value=[8, 9])),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=({502}, set()))),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.tmdb, "poster_url", side_effect=lambda path, size="w500": path),
+        ):
+            result = await media_router.friend_recommendations(
+                db,
+                SimpleNamespace(id=7),
+            )
+
+        self.assertEqual(len(result["results"]), 1)
+        self.assertEqual(result["results"][0]["tmdb_id"], 501)
+        self.assertEqual(result["results"][0]["friend_rating"], 9.0)
+        self.assertEqual(result["results"][0]["friend_rating_count"], 1)
+
     async def test_all_tmdb_requests_failing_is_reported(self):
         with (
             patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),

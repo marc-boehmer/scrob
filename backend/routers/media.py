@@ -41,7 +41,8 @@ from core.episode_order import (
     normalize_order_key,
     is_aired_order,
 )
-from models.profile import UserProfileData
+from models.profile import UserProfileData, PrivacyLevel
+from core.friends import friend_ids
 from core import tmdb
 from core.identity import find_media
 from core.watch_stats import get_watch_stats
@@ -3393,6 +3394,98 @@ async def recommended(
         )
     ]
     return {"results": final}
+
+
+@router.get("/friend-recommendations")
+async def friend_recommendations(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Movies rated 7 or higher by accepted friends."""
+    friends = await friend_ids(db, current_user.id)
+    if not friends:
+        return {"results": []}
+
+    result = await db.execute(
+        select(Rating, Media, UserProfileData)
+        .join(Media, Media.id == Rating.media_id)
+        .outerjoin(UserProfileData, UserProfileData.user_id == Rating.user_id)
+        .where(
+            Rating.user_id.in_(friends),
+            Rating.rating >= 7,
+            Rating.season_number.is_(None),
+            Media.media_type == MediaType.movie,
+            Media.tmdb_id.is_not(None),
+            or_(
+                UserProfileData.privacy_level == PrivacyLevel.public,
+                UserProfileData.privacy_level == PrivacyLevel.friends_only,
+                UserProfileData.privacy_level.is_(None),
+            ),
+        )
+        .order_by(Rating.rating.desc(), Rating.rated_at.desc())
+        .limit(200)
+    )
+
+    grouped: dict[int, dict] = {}
+    for rating, media, _profile in result.all():
+        tmdb_id = media.tmdb_id
+        entry = grouped.setdefault(tmdb_id, {
+            "media": media,
+            "ratings": [],
+            "latest": rating.rated_at,
+        })
+        entry["ratings"].append(rating.rating)
+        if rating.rated_at > entry["latest"]:
+            entry["latest"] = rating.rated_at
+
+    if not grouped:
+        return {"results": []}
+
+    all_movie_ids_q = await db.execute(
+        select(Media.tmdb_id)
+        .join(Collection, Collection.media_id == Media.id)
+        .where(
+            Collection.user_id == current_user.id,
+            Media.media_type == MediaType.movie,
+        )
+        .distinct()
+    )
+    collected_ids = {row[0] for row in all_movie_ids_q.all()}
+    dropped_movie_ids, _dropped_show_ids = await _dropped_tmdb_ids(db, current_user.id)
+
+    enriched: list[dict] = []
+    for tmdb_id, entry in grouped.items():
+        media = entry["media"]
+        if tmdb_id in collected_ids or tmdb_id in dropped_movie_ids:
+            continue
+        ratings = entry["ratings"]
+        enriched.append({
+            "id": media.id,
+            "tmdb_id": tmdb_id,
+            "type": MediaType.movie,
+            "title": media.title,
+            "poster_path": tmdb.poster_url(media.poster_path),
+            "backdrop_path": tmdb.poster_url(media.backdrop_path, size="w1280"),
+            "release_date": media.release_date,
+            "tmdb_rating": media.tmdb_rating,
+            "in_library": True,
+            "adult": media.adult,
+            "friend_rating": sum(ratings) / len(ratings),
+            "friend_rating_count": len(ratings),
+        })
+
+    await enrich_with_state(db, current_user.id, enriched)
+    final = [
+        item for item in enriched
+        if not item.get("watched")
+        and item["tmdb_id"] not in collected_ids
+        and item["tmdb_id"] not in dropped_movie_ids
+    ]
+    final.sort(key=lambda item: (
+        -item["friend_rating"],
+        -item["friend_rating_count"],
+    ))
+    return {"results": final[:50]}
 
 
 @router.post("/collect")
