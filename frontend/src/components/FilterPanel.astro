@@ -28,9 +28,11 @@ import { m } from "../paraglide/messages.js";
 
 const { id, basePath, currentSort, sections, extraParams } = Astro.props;
 const activeCount = sections.reduce((sum, s) => sum + s.selected.length + (s.excluded?.length ?? 0), 0);
+const filterKeys = sections.flatMap((section) => section.tristate ? [section.key, `exclude_${section.key}`] : [section.key]);
+const filterUser = String(Astro.locals.user?.id ?? "anonymous");
 ---
 
-<div class="relative inline-flex items-stretch bg-zinc-900 border border-zinc-700 rounded-lg hover:border-zinc-600 transition" id={id} data-filter-panel-root data-base-path={basePath} data-current-sort={currentSort ?? ""} data-extra-params={JSON.stringify(extraParams ?? {})}>
+<div class="relative inline-flex items-stretch bg-zinc-900 border border-zinc-700 rounded-lg hover:border-zinc-600 transition" id={id} data-filter-panel-root data-base-path={basePath} data-current-sort={currentSort ?? ""} data-extra-params={JSON.stringify(extraParams ?? {})} data-filter-keys={JSON.stringify(filterKeys)} data-filter-user={filterUser}>
   <button
     type="button"
     data-role="trigger"
@@ -180,6 +182,7 @@ const activeCount = sections.reduce((sum, s) => sum + s.selected.length + (s.exc
 
 <script>
   import { m } from '../paraglide/messages.js';
+  import { filterStorageKey, restoreRememberedFilters, saveRememberedFilters } from '../lib/remembered-filters.js';
 
   function renderYearCheckboxes(content: Element, years: number[], selected: Set<string>) {
     if (years.length === 0) {
@@ -232,6 +235,26 @@ const activeCount = sections.reduce((sum, s) => sum + s.selected.length + (s.exc
     try {
       extraParams = JSON.parse(root.dataset.extraParams || "{}");
     } catch (e) { /* ignore malformed data */ }
+    const filterKeys: string[] = JSON.parse(root.dataset.filterKeys || "[]");
+    const storageKey = filterStorageKey(root.dataset.filterUser || "anonymous", basePath, extraParams.type || "");
+
+    try {
+      const restored = restoreRememberedFilters(localStorage, storageKey, new URL(window.location.href), filterKeys);
+      if (restored) {
+        window.location.replace(restored.href);
+        return;
+      }
+    } catch (error) {
+      console.warn("Could not restore remembered filters", error);
+    }
+
+    function rememberFilters(params: URLSearchParams) {
+      try {
+        saveRememberedFilters(localStorage, storageKey, params, filterKeys);
+      } catch (error) {
+        console.warn("Could not remember filters", error);
+      }
+    }
 
     function open() {
       overlay?.classList.remove("hidden");
@@ -255,6 +278,7 @@ const activeCount = sections.reduce((sum, s) => sum + s.selected.length + (s.exc
       const params = new URLSearchParams();
       if (currentSort) params.set("sort", currentSort);
       Object.entries(extraParams).forEach(([k, v]) => { if (v) params.set(k, v); });
+      rememberFilters(params);
       window.location.href = `${basePath}?${params.toString()}`;
     });
 
@@ -323,6 +347,7 @@ const activeCount = sections.reduce((sum, s) => sum + s.selected.length + (s.exc
       if (currentSort) params.set("sort", currentSort);
       Object.entries(extraParams).forEach(([k, v]) => { if (v) params.set(k, v); });
       Object.entries(collectSelection()).forEach(([k, vs]) => vs.forEach((v) => params.append(k, v)));
+      rememberFilters(params);
       window.location.href = `${basePath}?${params.toString()}`;
     });
 
