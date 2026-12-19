@@ -356,6 +356,40 @@ class PersonalizedRecommendationsTests(unittest.IsolatedAsyncioTestCase):
             _Rows([(item,) for item in shows]),
         ]))
 
+    async def test_movie_seeds_expand_to_ten_unique_rated_and_recent_titles(self):
+        rated = [(item, MediaType.movie) for item in range(1, 9)]
+        watched = [4, 7, 9, 10, 11, 12, 13]
+        movie_recommendations = AsyncMock(
+            side_effect=lambda tmdb_id, api_key: {
+                "results": [{"id": 1000 + tmdb_id, "title": f"Movie {tmdb_id}"}]
+            }
+        )
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=({2}, set()))),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.tmdb, "get_movie_recommendations", movie_recommendations),
+        ):
+            result = await media_router.recommended(self._db(rated, movies=watched), SimpleNamespace(id=7))
+
+        selected = [call.args[0] for call in movie_recommendations.await_args_list]
+        self.assertEqual(selected, [1, 3, 4, 5, 6, 7, 9, 10, 8, 11])
+        self.assertEqual([item["tmdb_id"] for item in result["results"]], [1000 + item for item in selected])
+
+    async def test_movie_seeds_fill_from_recent_watches_without_ratings(self):
+        movie_recommendations = AsyncMock(return_value={"results": []})
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=(set(), set()))),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.tmdb, "get_movie_recommendations", movie_recommendations),
+        ):
+            await media_router.recommended(self._db([], movies=range(1, 13)), SimpleNamespace(id=7))
+
+        self.assertEqual([call.args[0] for call in movie_recommendations.await_args_list], list(range(1, 11)))
+
     async def test_ratings_and_recent_watches_seed_recommendations_and_known_titles_are_excluded(self):
         profile = SimpleNamespace(disliked_genres=[], movie_genres=[], show_genres=[])
         db = SimpleNamespace(execute=AsyncMock(side_effect=[

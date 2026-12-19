@@ -1381,9 +1381,46 @@ async def _drop_ghost_tvdb_candidates(
 _NEXT_UP_MOVIE_MIN_RATING = 5
 
 
+def _next_collection_movie_part(
+    parts: list[dict],
+    progressed_ids: set[int],
+    rated_ids: set[int],
+    after: str,
+    today: date,
+) -> dict | None:
+    """Choose the earliest released part after the latest movie in this user's collection progress."""
+    indexed = [
+        (index, part)
+        for index, part in enumerate(parts)
+        if isinstance(part, dict)
+        and isinstance(part.get("id"), int)
+    ]
+    progressed_indices = [
+        index for index, part in indexed
+        if part["id"] in progressed_ids
+    ]
+    if progressed_indices:
+        start_index = max(progressed_indices) + 1
+        candidates = [
+            part for index, part in indexed[start_index:]
+            if part["id"] not in progressed_ids
+            and part["id"] not in rated_ids
+            and _has_confirmed_air_date(part.get("release_date"), today)
+        ]
+    else:
+        candidates = [
+            part for _, part in indexed
+            if part["id"] not in progressed_ids
+            and part["id"] not in rated_ids
+            and _has_confirmed_air_date(part.get("release_date"), today)
+            and part["release_date"] > after
+        ]
+    return min(candidates, key=lambda part: part["release_date"], default=None)
+
+
 async def _next_up_collection_movies(db: AsyncSession, user_id: int, api_key: str | None, today: date) -> list[dict]:
     """Released movies from a TMDB collection the user rated above
-    _NEXT_UP_MOVIE_MIN_RATING: the earliest unwatched, undropped part released
+    _NEXT_UP_MOVIE_MIN_RATING: the next unwatched, undropped part released
     after the rated movie, one per collection. Best-effort - TMDB failures just
     leave a collection out."""
     if not check_tmdb_key(api_key):
@@ -1411,6 +1448,8 @@ async def _next_up_collection_movies(db: AsyncSession, user_id: int, api_key: st
         watched_tmdb_ids |= set((await db.execute(
             select(Media.tmdb_id).where(Media.id.in_(dropped_ids), Media.tmdb_id.is_not(None))
         )).scalars().all())
+    rated_tmdb_ids = {tmdb_id for _mid, tmdb_id, _data, _release, _rated_at in rated}
+    progressed_tmdb_ids = watched_tmdb_ids | rated_tmdb_ids
     sem = asyncio.Semaphore(5)
 
     async def _collection_id(tmdb_id: int, data: dict | None) -> int | None:
@@ -1424,14 +1463,14 @@ async def _next_up_collection_movies(db: AsyncSession, user_id: int, api_key: st
         return (data.get("belongs_to_collection") or {}).get("id")
 
     collection_ids = await asyncio.gather(*(_collection_id(r[1], r[2]) for r in rated))
-    # collection id -> (earliest rated release date, latest rating time)
+    # collection id -> (latest rated release date, latest rating time)
     collections: dict[int, tuple[str, datetime]] = {}
     for (_mid, _tid, _data, release, rated_at), cid in zip(rated, collection_ids):
         if not cid or cid in hidden_collections:
             continue
         prev = collections.get(cid)
         collections[cid] = (
-            min(prev[0], release or "") if prev else (release or ""),
+            max(prev[0], release or "") if prev else (release or ""),
             max(prev[1], rated_at) if prev else rated_at,
         )
 
@@ -1441,13 +1480,13 @@ async def _next_up_collection_movies(db: AsyncSession, user_id: int, api_key: st
                 data = await tmdb.get_collection(cid, api_key=api_key)
             except Exception:
                 return None
-        candidates = [
-            part for part in data.get("parts") or []
-            if isinstance(part.get("id"), int) and part["id"] not in watched_tmdb_ids
-            and _has_confirmed_air_date(part.get("release_date"), today)
-            and part["release_date"] > after
-        ]
-        return min(candidates, key=lambda part: part["release_date"], default=None)
+        return _next_collection_movie_part(
+            data.get("parts") or [],
+            progressed_tmdb_ids,
+            rated_tmdb_ids,
+            after,
+            today,
+        )
 
     parts = await asyncio.gather(*(_next_part(cid, after) for cid, (after, _) in collections.items()))
     picked = [(part, at, cid) for part, (cid, (_, at)) in zip(parts, collections.items()) if part]

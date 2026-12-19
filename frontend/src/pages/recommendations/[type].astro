@@ -4,6 +4,7 @@ import MediaCard from "../../components/MediaCard.astro";
 import { api, type MediaItem } from "../../lib/api";
 import { m } from "../../paraglide/messages.js";
 import { genreLabel } from "../../lib/labels";
+import { combineMovieRecommendations } from "../../lib/recommendations.js";
 
 export const prerender = false;
 
@@ -38,11 +39,7 @@ try {
     items = data.results.filter((item) => item.type === mediaType);
     if (mediaType === "movie") {
       const friends = await api.media.friendRecommendations(token);
-      const seen = new Set(items.map((item) => item.tmdb_id));
-      items = [
-        ...friends.results.filter((item) => !seen.has(item.tmdb_id)),
-        ...items,
-      ];
+      items = combineMovieRecommendations(items, friends.results);
     }
   }
 } catch (error) {

@@ -3304,11 +3304,11 @@ async def recommended(
         if row[0] not in dropped_show_tmdb_ids
     ]
 
-    # Highest-rated titles lead; recent completed watches fill any remaining
-    # seed slots. This also supports users who have not rated anything yet.
+    # Mix highly rated titles with recent completed watches, filling unused
+    # slots from either source. This also supports users without ratings.
     seed_movies = list(dict.fromkeys(
-        rated_movie_ids[:2] + watched_movie_ids[:1] + rated_movie_ids[2:] + watched_movie_ids[1:]
-    ))[:3]
+        rated_movie_ids[:6] + watched_movie_ids[:4] + rated_movie_ids[6:] + watched_movie_ids[4:]
+    ))[:10]
     seed_shows = list(dict.fromkeys(
         rated_show_ids[:1] + watched_show_ids[:1] + rated_show_ids[1:] + watched_show_ids[1:]
     ))[:2]

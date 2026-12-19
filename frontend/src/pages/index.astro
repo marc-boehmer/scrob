@@ -10,6 +10,7 @@ import { episodeHref } from "../lib/episodeHref";
 import { m } from "../paraglide/messages.js";
 import { formatRating } from "../lib/format";
 import { genreLabel } from "../lib/labels";
+import { combineMovieRecommendations, shuffleRecommendations } from "../lib/recommendations.js";
 
 const { token, user } = Astro.locals;
 Astro.response.headers.set("Cache-Control", "no-store");
@@ -69,8 +70,10 @@ if (token) {
   else console.error("Failed to load watched genre recommendations", results[6].reason);
 }
 
-const recommendedMovies = recommended.filter((item) => item.type === "movie");
-const recommendedShows = recommended.filter((item) => item.type === "series");
+const recommendedMovies = shuffleRecommendations(
+  combineMovieRecommendations(recommended.filter((item) => item.type === "movie"), friendRecommended),
+);
+const recommendedShows = shuffleRecommendations(recommended.filter((item) => item.type === "series"));
 
 // Anonymous visitors never have a Next Up hero (it's inherently personal),
 // which leaves a gap at the top of the page - fill it with a Trending Shows

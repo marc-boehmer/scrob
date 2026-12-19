@@ -8,8 +8,37 @@ from unittest.mock import AsyncMock, patch
 os.environ.setdefault("SECRET_KEY", "test-secret")
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost/test")
 
-from routers.history import _refresh_next_episode_air_dates, _attach_show_last_watched, _compute_next_episode, _group_last_watched, _has_aired, _has_confirmed_air_date, _next_up_needs_live_fetch, _progress_percentages, _remaining_episode_stats, _stream_next_up_refresh, _next_episode_candidates_stmt, _last_watched_per_show_stmt, _next_up_gap_show_ids
+from routers.history import _refresh_next_episode_air_dates, _attach_show_last_watched, _compute_next_episode, _group_last_watched, _has_aired, _has_confirmed_air_date, _next_up_needs_live_fetch, _progress_percentages, _remaining_episode_stats, _stream_next_up_refresh, _next_episode_candidates_stmt, _last_watched_per_show_stmt, _next_up_gap_show_ids, _next_collection_movie_part
 from core.rewatch import capped_season_episode_counts
+
+
+class NextCollectionMoviePartTests(unittest.TestCase):
+    def setUp(self):
+        self.today = date(2026, 12, 19)
+        self.parts = [
+            {"id": 1, "title": "Part One", "release_date": "2020-01-01"},
+            {"id": 2, "title": "Part Two", "release_date": "2021-01-01"},
+            {"id": 3, "title": "Part Three", "release_date": "2022-01-01"},
+            {"id": 4, "title": "Part Four", "release_date": "2027-01-01"},
+        ]
+
+    def test_returns_the_part_after_the_latest_rated_movie(self):
+        result = _next_collection_movie_part(
+            self.parts, {1, 2}, {1, 2}, "", self.today
+        )
+        self.assertEqual(result["id"], 3)
+
+    def test_stops_at_the_latest_watched_movie_before_an_unreleased_part(self):
+        result = _next_collection_movie_part(
+            self.parts, {1, 3}, {1}, "", self.today
+        )
+        self.assertIsNone(result)
+
+    def test_does_not_return_an_unreleased_later_part(self):
+        result = _next_collection_movie_part(
+            self.parts, {1, 2, 3}, {1, 2, 3}, "", self.today
+        )
+        self.assertIsNone(result)
 
 
 class ComputeNextEpisodeTests(unittest.TestCase):
