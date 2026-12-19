@@ -5,7 +5,7 @@ import math
 import re
 import urllib.parse
 import uuid
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 logger = logging.getLogger(__name__)
 from pydantic import BaseModel, Field
@@ -13,9 +13,10 @@ from fastapi import APIRouter, Depends, Query, HTTPException, Request
 from fastapi.responses import StreamingResponse, Response
 from starlette.background import BackgroundTask
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_, and_, delete, func, cast as sa_cast, Text, text
+from sqlalchemy import select, or_, and_, delete, func, literal, cast as sa_cast, Text, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from models.events import WatchEvent
 from models.ratings import Rating
@@ -57,7 +58,7 @@ from core.translations import (
     apply_media_translations,
 )
 from dependencies import get_current_user, get_current_user_or_api_key, get_optional_user_or_api_key, ANON_USER_ID, require_admin
-from models.users import User, UserSettings
+from models.users import User, UserSettings, RecommendationSourceSettings
 from models.show import Show as ShowModel
 from models.global_settings import GlobalSettings
 from models.calendar_cache import UserCalendarCache
@@ -3207,15 +3208,139 @@ async def watched_genre_recommendations(
     return {"sections": sections}
 
 
+async def _recommendation_sources(
+    db: AsyncSession, user_id: int, tmdb_ids: list[int], *, is_show: bool,
+) -> list[dict]:
+    if not tmdb_ids:
+        return []
+    media_type = MediaType.series if is_show else MediaType.movie
+    if is_show:
+        show_rows = select(
+            ShowModel.tmdb_id, ShowModel.title, ShowModel.first_air_date, literal(0).label("source_rank")
+        ).where(
+            ShowModel.tmdb_id.in_(tmdb_ids)
+        )
+        media_rows = select(Media.tmdb_id, Media.title, Media.release_date, literal(1)).where(
+            Media.media_type == media_type, Media.tmdb_id.in_(tmdb_ids)
+        )
+        stmt = show_rows.union_all(media_rows).order_by("source_rank")
+    else:
+        stmt = select(Media.tmdb_id, Media.title, Media.release_date).where(
+            Media.media_type == media_type, Media.tmdb_id.in_(tmdb_ids)
+        )
+    rows = (await db.execute(stmt)).all()
+    sources_by_id = {}
+    for row in rows:
+        tmdb_id, title, release_date = row[:3]
+        sources_by_id.setdefault(
+            tmdb_id, {"tmdb_id": tmdb_id, "title": title, "release_date": release_date}
+        )
+    missing_ids = set(tmdb_ids) - sources_by_id.keys()
+    if missing_ids:
+        logger.warning(
+            "Missing recommendation source %s for user %s: %s",
+            "shows" if is_show else "movies", user_id, sorted(missing_ids),
+        )
+    return [sources_by_id[tmdb_id] for tmdb_id in tmdb_ids if tmdb_id in sources_by_id]
+
+
+RecommendationKind = Literal["movie", "series"]
+
+
+class RecommendationSourceAction(BaseModel):
+    action: Literal["exclude", "restore", "refresh"]
+    tmdb_id: int | None = Field(default=None, gt=0)
+
+
+@router.get("/recommendation-sources/{kind}")
+async def recommendation_source_settings(
+    kind: RecommendationKind,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    settings = (await db.execute(
+        select(RecommendationSourceSettings).where(
+            RecommendationSourceSettings.user_id == current_user.id,
+            RecommendationSourceSettings.media_type == kind,
+        )
+    )).scalar_one_or_none()
+    ids = list(settings.excluded_ids) if settings else []
+    sources = await _recommendation_sources(db, current_user.id, ids, is_show=kind == "series")
+    by_id = {source["tmdb_id"]: source for source in sources}
+    return {"excluded": [
+        by_id.get(tmdb_id, {"tmdb_id": tmdb_id, "title": f"TMDB #{tmdb_id}", "release_date": None})
+        for tmdb_id in ids
+    ]}
+
+
+@router.post("/recommendation-sources/{kind}")
+async def update_recommendation_source_settings(
+    kind: RecommendationKind,
+    body: RecommendationSourceAction,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if body.action != "refresh" and body.tmdb_id is None:
+        raise HTTPException(status_code=422, detail="A TMDB ID is required")
+    await db.execute(
+        pg_insert(RecommendationSourceSettings)
+        .values(user_id=current_user.id, media_type=kind)
+        .on_conflict_do_nothing(index_elements=["user_id", "media_type"])
+    )
+    settings = (await db.execute(
+        select(RecommendationSourceSettings).where(
+            RecommendationSourceSettings.user_id == current_user.id,
+            RecommendationSourceSettings.media_type == kind,
+        ).with_for_update()
+    )).scalar_one()
+    if body.action == "refresh":
+        settings.rotation = (settings.rotation + 1) % 2147483647
+    elif body.action == "exclude":
+        if body.tmdb_id not in settings.excluded_ids:
+            settings.excluded_ids = [*settings.excluded_ids, body.tmdb_id]
+    else:
+        settings.excluded_ids = [item for item in settings.excluded_ids if item != body.tmdb_id]
+    await db.commit()
+    return {"status": "ok"}
+
+
+async def _recommendation_preferences(db: AsyncSession, user_id: int) -> dict:
+    rows = (await db.execute(
+        select(RecommendationSourceSettings).where(RecommendationSourceSettings.user_id == user_id)
+    )).scalars().all()
+    return {row.media_type: row for row in rows}
+
+
+def _rotated_recommendation_seeds(
+    rated: list[int], watched: list[int], rated_count: int,
+    watched_count: int, limit: int, offset: int,
+) -> list[int]:
+    candidates = list(dict.fromkeys(
+        rated[:rated_count] + watched[:watched_count] + rated[rated_count:] + watched[watched_count:]
+    ))
+    if not candidates:
+        return []
+    offset %= len(candidates)
+    return (candidates[offset:] + candidates[:offset])[:limit]
+
+
 @router.get("/recommended")
 async def recommended(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    include_movie_sources: bool = False,
+    include_show_sources: bool = False,
 ):
     from models.profile import UserProfileData
     tmdb_key = await get_user_tmdb_key(db, current_user.id)
     if not check_tmdb_key(tmdb_key):
-        return {"results": []}
+        return {"results": [], "movie_sources": [], "show_sources": []}
+
+    preferences = await _recommendation_preferences(db, current_user.id)
+    movie_settings = preferences.get("movie")
+    show_settings = preferences.get("series")
+    excluded_movies = set(movie_settings.excluded_ids) if movie_settings else set()
+    excluded_shows = set(show_settings.excluded_ids) if show_settings else set()
 
     profile_q = await db.execute(select(UserProfileData).where(UserProfileData.user_id == current_user.id))
     _rec_profile = profile_q.scalar_one_or_none()
@@ -3246,8 +3371,15 @@ async def recommended(
     # nor seeds.
     dropped_movie_tmdb_ids, dropped_show_tmdb_ids = await _dropped_tmdb_ids(db, current_user.id)
 
-    rated_q = await db.execute(
-        select(Media.tmdb_id, Media.media_type)
+    ranked_ratings = (
+        select(
+            Media.tmdb_id,
+            Media.media_type,
+            func.row_number().over(
+                partition_by=Media.media_type,
+                order_by=(Rating.rating.desc(), Rating.rated_at.desc()),
+            ).label("rank"),
+        )
         .join(Rating, Rating.media_id == Media.id)
         .where(
             Rating.user_id == current_user.id,
@@ -3255,15 +3387,27 @@ async def recommended(
             Rating.season_number.is_(None),
             Media.media_type.in_((MediaType.movie, MediaType.series)),
             Media.tmdb_id.is_not(None),
+            or_(
+                and_(Media.media_type == MediaType.movie, Media.tmdb_id.not_in(excluded_movies)),
+                and_(Media.media_type == MediaType.series, Media.tmdb_id.not_in(excluded_shows)),
+            ),
         )
-        .order_by(Rating.rating.desc(), Rating.rated_at.desc())
-        .limit(30)
+        .subquery()
+    )
+    rated_q = await db.execute(
+        select(ranked_ratings.c.tmdb_id, ranked_ratings.c.media_type)
+        .where(ranked_ratings.c.rank <= 30)
+        .order_by(ranked_ratings.c.rank)
     )
     rated_movie_ids: list[int] = []
     rated_show_ids: list[int] = []
     for tmdb_id, media_type in rated_q.all():
         target = rated_movie_ids if media_type == MediaType.movie else rated_show_ids
-        if tmdb_id not in (dropped_movie_tmdb_ids if media_type == MediaType.movie else dropped_show_tmdb_ids):
+        excluded = (
+            excluded_movies | dropped_movie_tmdb_ids
+            if media_type == MediaType.movie else excluded_shows | dropped_show_tmdb_ids
+        )
+        if tmdb_id not in excluded:
             target.append(tmdb_id)
 
     watched_movies_q = await db.execute(
@@ -3274,6 +3418,7 @@ async def recommended(
             WatchEvent.completed.is_(True),
             Media.media_type == MediaType.movie,
             Media.tmdb_id.is_not(None),
+            Media.tmdb_id.not_in(excluded_movies),
         )
         .group_by(Media.tmdb_id)
         .order_by(func.max(WatchEvent.watched_at).desc().nullslast())
@@ -3281,7 +3426,7 @@ async def recommended(
     )
     watched_movie_ids = [
         row[0] for row in watched_movies_q.all()
-        if row[0] not in dropped_movie_tmdb_ids
+        if row[0] not in dropped_movie_tmdb_ids and row[0] not in excluded_movies
     ]
 
     watched_shows_q = await db.execute(
@@ -3294,6 +3439,7 @@ async def recommended(
             Media.media_type == MediaType.episode,
             or_(Media.season_number.is_(None), Media.season_number != 0),
             ShowModel.tmdb_id.is_not(None),
+            ShowModel.tmdb_id.not_in(excluded_shows),
         )
         .group_by(ShowModel.tmdb_id)
         .order_by(func.max(WatchEvent.watched_at).desc().nullslast())
@@ -3301,19 +3447,19 @@ async def recommended(
     )
     watched_show_ids = [
         row[0] for row in watched_shows_q.all()
-        if row[0] not in dropped_show_tmdb_ids
+        if row[0] not in dropped_show_tmdb_ids and row[0] not in excluded_shows
     ]
 
     # Mix highly rated titles with recent completed watches, filling unused
     # slots from either source. This also supports users without ratings.
-    seed_movies = list(dict.fromkeys(
-        rated_movie_ids[:6] + watched_movie_ids[:4] + rated_movie_ids[6:] + watched_movie_ids[4:]
-    ))[:10]
-    seed_shows = list(dict.fromkeys(
-        rated_show_ids[:1] + watched_show_ids[:1] + rated_show_ids[1:] + watched_show_ids[1:]
-    ))[:2]
+    seed_movies = _rotated_recommendation_seeds(
+        rated_movie_ids, watched_movie_ids, 6, 4, 10, movie_settings.rotation if movie_settings else 0
+    )
+    seed_shows = _rotated_recommendation_seeds(
+        rated_show_ids, watched_show_ids, 6, 4, 10, show_settings.rotation if show_settings else 0
+    )
     if not seed_movies and not seed_shows:
-        return {"results": []}
+        return {"results": [], "movie_sources": [], "show_sources": []}
 
     semaphore = asyncio.Semaphore(10)
 
@@ -3335,6 +3481,23 @@ async def recommended(
     )
     if all(batch is None for batch in all_results):
         raise HTTPException(status_code=502, detail="Failed to fetch recommendations from TMDB")
+
+    successful_movie_ids = [
+        tmdb_id for tmdb_id, batch in zip(seed_movies, all_results[:len(seed_movies)])
+        if batch is not None
+    ]
+    successful_show_ids = [
+        tmdb_id for tmdb_id, batch in zip(seed_shows, all_results[len(seed_movies):])
+        if batch is not None
+    ]
+    movie_sources = (
+        await _recommendation_sources(db, current_user.id, successful_movie_ids, is_show=False)
+        if include_movie_sources else []
+    )
+    show_sources = (
+        await _recommendation_sources(db, current_user.id, successful_show_ids, is_show=True)
+        if include_show_sources else []
+    )
 
     seen: set[tuple[bool, int]] = set()
     enriched: list[dict] = []
@@ -3393,7 +3556,7 @@ async def recommended(
             dropped_show_tmdb_ids if item.get("type") == MediaType.series else dropped_movie_tmdb_ids
         )
     ]
-    return {"results": final}
+    return {"results": final, "movie_sources": movie_sources, "show_sources": show_sources}
 
 
 @router.get("/friend-recommendations")

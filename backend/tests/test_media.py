@@ -346,7 +346,13 @@ class SearchMetadataLanguageTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PersonalizedRecommendationsTests(unittest.IsolatedAsyncioTestCase):
-    def _db(self, rated, movies=(), shows=()):
+    def setUp(self):
+        self.preferences = AsyncMock(return_value={})
+        patcher = patch.object(media_router, "_recommendation_preferences", self.preferences)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _db(self, rated, movies=(), shows=(), sources=()):
         return SimpleNamespace(execute=AsyncMock(side_effect=[
             SimpleNamespace(scalar_one_or_none=lambda: None),
             _Rows([]),
@@ -354,7 +360,204 @@ class PersonalizedRecommendationsTests(unittest.IsolatedAsyncioTestCase):
             _Rows(rated),
             _Rows([(item,) for item in movies]),
             _Rows([(item,) for item in shows]),
+            _Rows(sources),
         ]))
+
+    async def test_source_exclusions_and_rotations_apply_to_both_types(self):
+        self.preferences.return_value = {
+            "movie": SimpleNamespace(excluded_ids=[1], rotation=1),
+            "series": SimpleNamespace(excluded_ids=[21], rotation=1),
+        }
+        rated = [(item, MediaType.movie) for item in range(1, 14)]
+        rated += [(item, MediaType.series) for item in range(21, 25)]
+        movies = AsyncMock(return_value={"results": []})
+        shows = AsyncMock(return_value={"results": []})
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=(set(), set()))),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.tmdb, "get_movie_recommendations", movies),
+            patch.object(media_router.tmdb, "get_show_recommendations", shows),
+        ):
+            await media_router.recommended(self._db(rated, movies=[1], shows=[21]), SimpleNamespace(id=7))
+
+        self.assertEqual([call.args[0] for call in movies.await_args_list], list(range(3, 13)))
+        self.assertEqual([call.args[0] for call in shows.await_args_list], [23, 24, 22])
+
+    async def test_show_seeds_expand_to_ten_unique_rated_and_recent_titles(self):
+        rated = [(item, MediaType.series) for item in range(1, 9)]
+        watched = [4, 7, 9, 10, 11, 12, 13]
+        show_recommendations = AsyncMock(side_effect=lambda tmdb_id, api_key: {
+            "results": [{"id": 1000 + tmdb_id, "name": f"Show {tmdb_id}"}]
+        })
+        db = self._db(rated, shows=watched)
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=(set(), {2}))),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.tmdb, "get_show_recommendations", show_recommendations),
+        ):
+            result = await media_router.recommended(db, SimpleNamespace(id=7))
+
+        selected = [call.args[0] for call in show_recommendations.await_args_list]
+        self.assertEqual(selected, [1, 3, 4, 5, 6, 7, 9, 10, 8, 11])
+        self.assertEqual([item["tmdb_id"] for item in result["results"]], [1000 + item for item in selected])
+        from sqlalchemy.dialects import postgresql
+        rating_sql = str(db.execute.await_args_list[3].args[0].compile(dialect=postgresql.dialect()))
+        self.assertIn("PARTITION BY media.media_type", rating_sql)
+
+    async def test_show_seeds_fill_from_recent_watches_without_ratings(self):
+        show_recommendations = AsyncMock(return_value={"results": []})
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=(set(), set()))),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.tmdb, "get_show_recommendations", show_recommendations),
+        ):
+            await media_router.recommended(self._db([], shows=range(1, 13)), SimpleNamespace(id=7))
+        self.assertEqual([call.args[0] for call in show_recommendations.await_args_list], list(range(1, 11)))
+
+    async def test_source_actions_exclude_restore_and_refresh(self):
+        settings = SimpleNamespace(excluded_ids=[], rotation=0)
+        db = SimpleNamespace(
+            execute=AsyncMock(side_effect=lambda *_: SimpleNamespace(scalar_one=lambda: settings)),
+            commit=AsyncMock(),
+        )
+        user = SimpleNamespace(id=7)
+        for action in ("exclude", "exclude", "restore"):
+            await media_router.update_recommendation_source_settings(
+                "series", media_router.RecommendationSourceAction(action=action, tmdb_id=21), db, user
+            )
+            self.assertEqual(settings.excluded_ids, [] if action == "restore" else [21])
+        await media_router.update_recommendation_source_settings(
+            "series", media_router.RecommendationSourceAction(action="refresh"), db, user
+        )
+        self.assertEqual(settings.rotation, 1)
+        self.assertEqual(db.commit.await_count, 4)
+        with self.assertRaises(HTTPException):
+            await media_router.update_recommendation_source_settings(
+                "series", media_router.RecommendationSourceAction(action="exclude"), db, user
+            )
+
+    async def test_excluded_sources_remain_restorable_when_metadata_is_missing(self):
+        settings = SimpleNamespace(excluded_ids=[42, 43])
+        db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(
+            scalar_one_or_none=lambda: settings
+        )))
+        with patch.object(media_router, "_recommendation_sources", AsyncMock(return_value=[
+            {"tmdb_id": 42, "title": "Known show", "release_date": None}
+        ])):
+            result = await media_router.recommendation_source_settings("series", db, SimpleNamespace(id=7))
+        self.assertEqual(result["excluded"], [
+            {"tmdb_id": 42, "title": "Known show", "release_date": None},
+            {"tmdb_id": 43, "title": "TMDB #43", "release_date": None},
+        ])
+
+    def test_rotation_handles_small_and_empty_candidate_pools(self):
+        select_seeds = media_router._rotated_recommendation_seeds
+        self.assertEqual(select_seeds([], [], 1, 1, 2, 1), [])
+        self.assertEqual(select_seeds([1], [], 1, 1, 2, 4), [1])
+        self.assertEqual(select_seeds([1, 2, 3], [], 1, 1, 2, 1), [2, 3])
+        self.assertEqual(select_seeds([1, 2, 3], [], 1, 1, 2, 3), [1, 2])
+
+    async def test_show_sources_include_rated_and_watched_shows_in_seed_order(self):
+        from sqlalchemy.dialects import postgresql
+
+        rated = [(21, MediaType.series), (23, MediaType.series)]
+        db = self._db(rated, shows=[22], sources=[
+            (22, "Watched show", "2021-01-01", 0),
+            (22, "Duplicate media row", None, 1),
+            (21, "Rated show", "2022-01-01", 1),
+        ])
+        show_recommendations = AsyncMock(side_effect=lambda tmdb_id, api_key: {
+            "results": [{"id": 1000 + tmdb_id, "name": f"Show {tmdb_id}"}]
+        })
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=(set(), {23}))),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.tmdb, "get_show_recommendations", show_recommendations),
+        ):
+            result = await media_router.recommended(db, SimpleNamespace(id=7), include_show_sources=True)
+
+        self.assertEqual(result["show_sources"], [
+            {"tmdb_id": 21, "title": "Rated show", "release_date": "2022-01-01"},
+            {"tmdb_id": 22, "title": "Watched show", "release_date": "2021-01-01"},
+        ])
+        self.assertEqual([item["tmdb_id"] for item in result["results"]], [1021, 1022])
+        sql = str(db.execute.await_args.args[0].compile(dialect=postgresql.dialect()))
+        self.assertIn("FROM shows", sql)
+        self.assertIn("UNION ALL", sql)
+        self.assertIn("FROM media", sql)
+
+    async def test_failed_show_source_is_not_reported(self):
+        db = self._db([(21, MediaType.series)], shows=[22], sources=[
+            (21, "Rated show", None, 0),
+        ])
+
+        async def recommendations(tmdb_id, api_key):
+            if tmdb_id == 22:
+                raise RuntimeError("TMDB unavailable")
+            return {"results": []}
+
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=(set(), set()))),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.logger, "exception"),
+            patch.object(media_router.tmdb, "get_show_recommendations", AsyncMock(side_effect=recommendations)),
+        ):
+            result = await media_router.recommended(db, SimpleNamespace(id=7), include_show_sources=True)
+
+        self.assertEqual(result["show_sources"], [{"tmdb_id": 21, "title": "Rated show", "release_date": None}])
+
+    async def test_movie_sources_match_successful_seeds_in_selection_order(self):
+        rated = [(11, MediaType.movie), (12, MediaType.movie), (14, MediaType.movie)]
+        db = self._db(rated, movies=[13], sources=[
+            (13, "Recent movie", None),
+            (12, "Failed movie", "2020-01-01"),
+            (11, "Rated movie", "2022-01-01"),
+        ])
+
+        async def recommendations(tmdb_id, api_key):
+            if tmdb_id == 12:
+                raise RuntimeError("TMDB unavailable")
+            return {"results": [{"id": 1000 + tmdb_id, "title": f"Pick {tmdb_id}"}]}
+
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=({14}, set()))),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.logger, "exception"),
+            patch.object(media_router.tmdb, "get_movie_recommendations", AsyncMock(side_effect=recommendations)),
+        ):
+            result = await media_router.recommended(db, SimpleNamespace(id=7), include_movie_sources=True)
+
+        self.assertEqual(result["movie_sources"], [
+            {"tmdb_id": 11, "title": "Rated movie", "release_date": "2022-01-01"},
+            {"tmdb_id": 13, "title": "Recent movie", "release_date": None},
+        ])
+        self.assertEqual([item["tmdb_id"] for item in result["results"]], [1011, 1013])
+
+    async def test_movie_sources_are_not_looked_up_unless_requested(self):
+        db = self._db([(11, MediaType.movie)])
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "_dropped_tmdb_ids", AsyncMock(return_value=(set(), set()))),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.tmdb, "get_movie_recommendations", AsyncMock(return_value={"results": []})),
+        ):
+            result = await media_router.recommended(db, SimpleNamespace(id=7))
+
+        self.assertEqual(result["movie_sources"], [])
+        self.assertEqual(db.execute.await_count, 6)
 
     async def test_movie_seeds_expand_to_ten_unique_rated_and_recent_titles(self):
         rated = [(item, MediaType.movie) for item in range(1, 9)]

@@ -1,7 +1,7 @@
 ---
 import Base from "../../layouts/Base.astro";
 import MediaCard from "../../components/MediaCard.astro";
-import { api, type MediaItem } from "../../lib/api";
+import { api, type MediaItem, type RecommendationSource } from "../../lib/api";
 import { m } from "../../paraglide/messages.js";
 import { genreLabel } from "../../lib/labels";
 import { combineMovieRecommendations } from "../../lib/recommendations.js";
@@ -23,6 +23,8 @@ let title = type === "movies" ? m.section_recommended_movies() : m.section_recom
 const mediaType = type === "movies" ? "movie" : "series";
 const genreParam = Astro.url.searchParams.get("genre");
 let items: MediaItem[] = [];
+let sources: RecommendationSource[] = [];
+let excludedSources: RecommendationSource[] = [];
 let loadFailed = false;
 try {
   if (genreParam !== null) {
@@ -35,8 +37,10 @@ try {
       items = section.results;
     }
   } else {
-    const data = await api.media.recommended(token);
+    const data = await api.media.recommended(token, mediaType === "movie", mediaType === "series");
     items = data.results.filter((item) => item.type === mediaType);
+    sources = mediaType === "movie" ? data.movie_sources : data.show_sources;
+    excludedSources = (await api.media.recommendationSources(mediaType, token)).excluded;
     if (mediaType === "movie") {
       const friends = await api.media.friendRecommendations(token);
       items = combineMovieRecommendations(items, friends.results);
@@ -55,6 +59,42 @@ try {
       {m.nav_home()}
     </a>
     <h1 class="page-title mb-10">{title}</h1>
+    {!loadFailed && genreParam === null && (
+      <section class="mb-10" aria-labelledby="recommendation-sources" data-recommendation-sources data-kind={mediaType}>
+        <h2 id="recommendation-sources" class="section-headline mb-4">
+          {mediaType === "movie" ? m.recommendations_movie_sources() : m.recommendations_show_sources()}
+        </h2>
+        <p class="text-sm text-zinc-400 mb-4">{m.recommendations_sources_hint()}</p>
+        <button type="button" data-source-action="refresh" class="rounded-lg border border-zinc-600 px-3 py-2 mb-4 text-sm text-zinc-200 hover:border-blue-500 disabled:opacity-50">
+          {m.recommendations_sources_refresh()}
+        </button>
+        <p data-source-error class="hidden text-sm text-red-400 mb-4" role="alert">{m.recommendations_sources_error()}</p>
+        <ul class="flex flex-wrap gap-2">
+          {sources.map((source) => (
+            <li class="inline-flex items-center rounded-lg border border-zinc-700 bg-zinc-900 text-sm text-zinc-200">
+              <a href={mediaType === "movie" ? `/media/movie/${source.tmdb_id}` : `/show/${source.tmdb_id}`} class="inline-flex items-center gap-1.5 pl-3 py-2 hover:text-white">
+                {source.title}
+                {source.release_date && <span class="text-zinc-500">({source.release_date.slice(0, 4)})</span>}
+              </a>
+              <button type="button" data-source-action="exclude" data-id={source.tmdb_id} aria-label={m.recommendations_sources_exclude_title({ title: source.title })} class="px-3 py-2 text-zinc-400 hover:text-white disabled:opacity-50" title={m.recommendations_sources_exclude()}>&times;</button>
+            </li>
+          ))}
+        </ul>
+        {excludedSources.length > 0 && (
+          <div class="mt-5">
+            <h3 class="text-sm font-bold text-zinc-400 mb-2">{m.recommendations_sources_excluded()}</h3>
+            <ul class="flex flex-wrap gap-2">
+              {excludedSources.map((source) => (
+                <li class="inline-flex items-center gap-2 rounded-lg border border-zinc-700 px-3 py-2 text-sm text-zinc-400">
+                  <span>{source.title}</span>
+                  <button type="button" data-source-action="restore" data-id={source.tmdb_id} aria-label={m.recommendations_sources_restore_title({ title: source.title })} class="text-blue-400 hover:text-blue-300 disabled:opacity-50">{m.recommendations_sources_restore()}</button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
+    )}
     {loadFailed ? (
       <p class="text-zinc-400">{m.recommendations_load_failed()}</p>
     ) : items.length === 0 ? (
@@ -66,3 +106,33 @@ try {
     )}
   </div>
 </Base>
+
+<script>
+  const section = document.querySelector<HTMLElement>("[data-recommendation-sources]");
+  section?.addEventListener("click", async (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const button = target.closest<HTMLButtonElement>("button[data-source-action]");
+    if (!button) return;
+    const buttons = section.querySelectorAll<HTMLButtonElement>("button[data-source-action]");
+    const error = section.querySelector<HTMLElement>("[data-source-error]");
+    buttons.forEach((item) => { item.disabled = true; });
+    error?.classList.add("hidden");
+    try {
+      const response = await fetch(`/api/proxy/media/recommendation-sources/${section.dataset.kind}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: button.dataset.sourceAction,
+          ...(button.dataset.id ? { tmdb_id: Number(button.dataset.id) } : {}),
+        }),
+      });
+      if (!response.ok) throw new Error(`Recommendation source update failed (${response.status})`);
+      window.location.reload();
+    } catch (reason) {
+      console.error(reason);
+      error?.classList.remove("hidden");
+      buttons.forEach((item) => { item.disabled = false; });
+    }
+  });
+</script>

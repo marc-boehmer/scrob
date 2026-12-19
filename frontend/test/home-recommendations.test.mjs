@@ -19,13 +19,29 @@ test("homepage separates recommendations and links each row to its full list", (
 });
 
 test("full lists use the same source, filter by type and render every result", () => {
-  assert.match(page, /api\.media\.recommended\(token\)/);
+  assert.match(page, /api\.media\.recommended\(token, mediaType === "movie", mediaType === "series"\)/);
   assert.match(page, /type === "movies" \? "movie" : "series"/);
   assert.match(page, /items = data\.results\.filter\(\(item\) => item\.type === mediaType\)/);
   assert.match(page, /combineMovieRecommendations\(items, friends\.results\)/);
   assert.match(page, /items\.map\(\(item\) => <MediaCard item=\{item\} \/>/);
   assert.doesNotMatch(page, /items\.slice\(/);
   assert.match(page, /recommendations_load_failed\(\)/);
+});
+
+test("recommendation pages display source movies and shows", () => {
+  assert.match(page, /sources = mediaType === "movie" \? data\.movie_sources : data\.show_sources/);
+  assert.match(page, /!loadFailed && genreParam === null/);
+  assert.match(page, /sources\.map\(\(source\)/);
+  assert.match(page, /\/media\/movie\/\$\{source\.tmdb_id\}/);
+  assert.match(page, /\/show\/\$\{source\.tmdb_id\}/);
+});
+
+test("source controls allow refresh, exclusion and restoration", () => {
+  assert.match(page, /api\.media\.recommendationSources\(mediaType, token\)/);
+  assert.match(page, /data-source-action="refresh"/);
+  assert.match(page, /data-source-action="exclude"/);
+  assert.match(page, /data-source-action="restore"/);
+  assert.match(page, /if \(!response\.ok\) throw/);
 });
 
 test("movie pool includes friend recommendations without duplicating personal recommendations", () => {

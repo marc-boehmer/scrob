@@ -796,6 +796,12 @@ export interface MediaItem {
   release_dates?: { digital?: string | null; physical?: string | null } | null;
 }
 
+export interface RecommendationSource {
+  tmdb_id: number;
+  title: string;
+  release_date: string | null;
+}
+
 export interface SubtitleTrack {
   index: number;
   language: string | null;
@@ -1589,8 +1595,15 @@ export const api = {
     hiddenGems: (type: string = "movie", token?: string) =>
       get<{ results: MediaItem[] }>("/media/hidden-gems", { type }, token),
 
-    recommended: (token?: string) =>
-      get<{ results: MediaItem[] }>("/media/recommended", {}, token),
+    recommended: (token?: string, includeMovieSources = false, includeShowSources = false) =>
+      get<{ results: MediaItem[]; movie_sources: RecommendationSource[]; show_sources: RecommendationSource[] }>(
+        "/media/recommended",
+        { include_movie_sources: includeMovieSources || undefined, include_show_sources: includeShowSources || undefined },
+        token
+      ),
+
+    recommendationSources: (kind: "movie" | "series", token?: string) =>
+      get<{ excluded: RecommendationSource[] }>(`/media/recommendation-sources/${kind}`, {}, token),
 
     friendRecommendations: (token?: string) =>
       get<{ results: MediaItem[] }>("/media/friend-recommendations", {}, token),

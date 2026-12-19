@@ -44,6 +44,15 @@ class User(Base):
     oidc_identities   : Mapped[list["OidcIdentity"]]     = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
+class RecommendationSourceSettings(Base):
+    __tablename__ = "recommendation_source_settings"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    media_type: Mapped[str] = mapped_column(String(10), primary_key=True)
+    excluded_ids: Mapped[list[int]] = mapped_column(JSONB, nullable=False, server_default="'[]'")
+    rotation: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+
+
 class UserSettings(Base):
     __tablename__ = "user_settings"
 
