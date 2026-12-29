@@ -10,6 +10,7 @@ from sqlalchemy.orm import selectinload
 
 from core.watchlist_alerts import WATCHLIST_RELEASE, WATCHLIST_STREAMING
 from core.followup_alerts import FOLLOWUP_ALERT, followup_message
+from core.rating_reminders import RATING_REMINDER
 from core.notifications import FRIEND_MEDIA_SHARE, email_friend_media_share, sender_media_rating
 from db import get_db
 from dependencies import get_current_user
@@ -23,7 +24,7 @@ from routers.friends import _people
 router = APIRouter()
 
 LIST_LIMIT = 30
-WATCHLIST_TYPES = {WATCHLIST_RELEASE, WATCHLIST_STREAMING, FOLLOWUP_ALERT}
+WATCHLIST_TYPES = {WATCHLIST_RELEASE, WATCHLIST_STREAMING, FOLLOWUP_ALERT, RATING_REMINDER}
 RELEASE_ANNOUNCEMENT = "release_announcement"
 logger = logging.getLogger(__name__)
 

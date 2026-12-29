@@ -592,6 +592,9 @@ async def update_user_settings(
     ):
         settings.wetrakr_last_activity = None
 
+    if update_data.get("rating_reminders") is True and settings.rating_reminders is False:
+        settings.rating_reminders_since = datetime.now(timezone.utc).replace(tzinfo=None)
+
     for field, value in update_data.items():
         if hasattr(settings, field):
             setattr(settings, field, value)

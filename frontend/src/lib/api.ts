@@ -562,6 +562,7 @@ export interface UserSettings {
   minimalist_next_up: boolean;
   next_up_by_recent_watch: boolean;
   rate_prompt_movies: boolean;
+  rating_reminders: boolean;
   rate_prompt_episodes: boolean;
   rating_mark_watched_default: boolean;
   email_friend_requests: boolean;
@@ -1218,7 +1219,7 @@ export interface FriendEntry {
 
 export interface NotificationEntry {
   id: number;
-  type: "friend_request" | "friend_rating" | "friend_media_share" | "watchlist_release" | "watchlist_streaming" | "followup_alert" | "release_announcement";
+  type: "friend_request" | "friend_rating" | "friend_media_share" | "watchlist_release" | "watchlist_streaming" | "followup_alert" | "rating_reminder" | "release_announcement";
   is_read: boolean;
   created_at: string;
   actor: FriendEntry | null;

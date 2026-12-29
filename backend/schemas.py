@@ -245,6 +245,7 @@ class UserSettings(BaseModel):
     hide_watched_from_recently_added: Optional[bool] = None
     condense_history_by_show: Optional[bool] = None
     rate_prompt_movies: Optional[bool] = None
+    rating_reminders: Optional[bool] = None
     rate_prompt_episodes: Optional[bool] = None
     rating_mark_watched_default: Optional[bool] = None
     email_friend_requests: Optional[bool] = None

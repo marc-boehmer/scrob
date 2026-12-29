@@ -33,6 +33,7 @@ from .title_credits import TitleCredits
 from .calendar_cache import UserCalendarCache
 from .watchlist import WatchlistItem
 from .watchlist_alert import WatchlistAlertState
+from .rating_reminder import RatingReminder
 from .followup_alert import FollowupAlert, FollowupScan
 from .plex_pending_push import PlexPendingPush
 from .connection_push_state import ConnectionPushState

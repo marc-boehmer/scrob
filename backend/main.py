@@ -381,6 +381,23 @@ async def _watchlist_alert_mailer():
             log.exception("Follow-up alert scan failed")
 
 
+async def _rating_reminder_scheduler():
+    import logging
+    from core.rating_reminders import send_rating_reminders
+    from db import async_sessionmaker
+
+    log = logging.getLogger("rating_reminders")
+    while True:
+        try:
+            async with async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)() as db:
+                sent = await send_rating_reminders(db)
+            if sent:
+                log.info("Rating reminders: %d notification(s) created", sent)
+        except Exception:
+            log.exception("Rating reminder scan failed")
+        await asyncio.sleep(300)
+
+
 async def _emby_progress_poller():
     """Emby's webhook system has no progress event (only start/pause/unpause/
     stop), so a PlaybackSession opened by an Emby webhook freezes at the last
@@ -861,6 +878,7 @@ async def lifespan(app: FastAPI):
     simkl_token_task = asyncio.create_task(_simkl_token_refresher())
     rating_digest_task = asyncio.create_task(_rating_digest_mailer())
     watchlist_alert_task = asyncio.create_task(_watchlist_alert_mailer())
+    rating_reminder_task = asyncio.create_task(_rating_reminder_scheduler())
     from core.runtime_backfill import run_runtime_backfill
     runtime_backfill_task = asyncio.create_task(run_runtime_backfill(async_session))
 
@@ -870,6 +888,7 @@ async def lifespan(app: FastAPI):
 
     rating_digest_task.cancel()
     watchlist_alert_task.cancel()
+    rating_reminder_task.cancel()
     simkl_token_task.cancel()
     try:
         await simkl_token_task
@@ -903,6 +922,10 @@ async def lifespan(app: FastAPI):
         pass
     try:
         await watchlist_alert_task
+    except asyncio.CancelledError:
+        pass
+    try:
+        await rating_reminder_task
     except asyncio.CancelledError:
         pass
     await tmdb.close_client()

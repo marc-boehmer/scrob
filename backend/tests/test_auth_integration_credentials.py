@@ -386,6 +386,23 @@ class NextUpHomeSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(column.server_default.arg, "true")
 
 
+class RatingReminderSettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reenabling_discards_watches_from_disabled_period(self):
+        from datetime import datetime
+        from models.users import UserSettings
+
+        old = datetime(2020, 1, 1)
+        settings = UserSettings(user_id=1, rating_reminders=True, rating_reminders_since=old)
+        user = SimpleNamespace(id=1)
+        for enabled in (False, True):
+            response = await auth.update_user_settings(
+                schemas.UserSettings(rating_reminders=enabled),
+                db=_SettingsFakeDB(settings), current_user=user,
+            )
+            self.assertIs(response.rating_reminders, enabled)
+        self.assertGreater(settings.rating_reminders_since, old)
+
+
 class UpdateUserSettingsBingebaseWebhookUrlValidationTests(unittest.IsolatedAsyncioTestCase):
     """Regression test: bingebase_webhook_url is posted to on every playback
     event with no validation at all, unlike every other user-supplied service

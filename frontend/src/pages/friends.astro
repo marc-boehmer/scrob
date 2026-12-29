@@ -1,10 +1,23 @@
 ---
 import Base from "../layouts/Base.astro";
-import { api, type FriendEntry } from "../lib/api";
+import { api, type FriendEntry, type UserSearchResult } from "../lib/api";
+import { FRIEND_LABELS, friendButtonClass, type FriendshipStatus } from "../lib/friends";
 
 const { token, user } = Astro.locals;
 if (!user) return Astro.redirect("/login?next=/friends");
 Astro.response.headers.set("Cache-Control", "no-store");
+
+const q = Astro.url.searchParams.get("q")?.trim() ?? "";
+let userResults: UserSearchResult[] = [];
+let searchError = "";
+if (q) {
+  try {
+    const data = await api.profile.searchUsers(q, token);
+    userResults = data.results.filter((result) => !result.is_self);
+  } catch (e) {
+    searchError = e instanceof Error ? e.message : String(e);
+  }
+}
 
 const [{ friends }, { incoming, outgoing }] = await Promise.all([
   api.friends.list(token!).catch(() => ({ friends: [] as FriendEntry[] })),
@@ -21,6 +34,51 @@ const neutral = `${btn} bg-zinc-800 hover:bg-red-900/40 text-zinc-300 hover:text
 
   <div class="max-w-3xl mx-auto py-8">
     <h1 class="page-title mb-8">Friends</h1>
+
+    <section class="mb-10">
+      <h2 class="text-lg font-black text-zinc-100 mb-3">Find friends</h2>
+      <form action="/friends" method="get" class="flex gap-2 mb-4">
+        <label for="friend-search" class="sr-only">Search by name or username</label>
+        <input
+          id="friend-search"
+          name="q"
+          type="search"
+          value={q}
+          placeholder="Search by name or username"
+          class="min-w-0 flex-1 bg-zinc-900 border border-zinc-700 text-zinc-100 text-sm rounded-xl px-4 py-2.5 focus:outline-none focus:border-blue-500"
+        />
+        <button type="submit" class="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold transition-colors">
+          Search
+        </button>
+      </form>
+
+      {searchError && <p role="alert" class="text-sm text-red-400 mb-4">{searchError}</p>}
+      {q && !searchError && userResults.length === 0 && (
+        <p class="text-sm text-zinc-500">No users found for "{q}".</p>
+      )}
+      {userResults.length > 0 && (
+        <ul class="space-y-2">
+          {userResults.map((result) => {
+            const status = (result.friendship_status ?? "none") as FriendshipStatus;
+            return (
+              <li class="flex items-center justify-between gap-3 bg-zinc-900/60 border border-zinc-800 rounded-2xl px-4 py-3">
+                <a href={`/profile/${result.id}`} class="font-bold text-zinc-100 hover:text-white truncate">
+                  {result.display_name}
+                  {result.username && <span class="ml-2 text-sm font-normal text-zinc-500">@{result.username}</span>}
+                </a>
+                <button
+                  class={friendButtonClass(status)}
+                  data-user-id={result.id}
+                  data-status={status}
+                >
+                  {FRIEND_LABELS[status]}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
 
     {[
       { title: "Friend requests", list: incoming, empty: "No pending requests.", actions: [["accept", "Accept", primary], ["remove", "Decline", neutral]] },
@@ -51,8 +109,11 @@ const neutral = `${btn} bg-zinc-800 hover:bg-red-900/40 text-zinc-300 hover:text
 </Base>
 
 <script>
+  import { initFriendButtons } from "../lib/friends";
+
   function setup() {
     const token = (document.getElementById('app-data') as HTMLElement | null)?.dataset.token ?? '';
+    initFriendButtons(token);
     document.querySelectorAll<HTMLButtonElement>('.friend-action').forEach(btn => {
       btn.addEventListener('click', async () => {
         const id = btn.dataset.userId;
