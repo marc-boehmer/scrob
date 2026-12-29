@@ -26,6 +26,7 @@ class List(Base):
     # Scrob's own watchlist: one per user, can't be deleted. Every service's
     # watchlist syncs with it (core/native_watchlist.py).
     is_watchlist : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    recommendation_type : Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     # IMDb list ids have an ``ls`` prefix and are therefore stored as text.
     imdb_list_id : Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     # WeTrakr's own numeric list id — links a local List to the remote one it
@@ -44,6 +45,7 @@ class List(Base):
             "uq_lists_user_watchlist", "user_id", unique=True,
             postgresql_where=text("is_watchlist"), sqlite_where=text("is_watchlist"),
         ),
+        Index("uq_lists_user_recommendation_type", "user_id", "recommendation_type", unique=True),
     )
 
 
@@ -62,3 +64,10 @@ class ListItem(Base):
 
     list  : Mapped["List"]  = relationship(back_populates="items")
     media : Mapped["Media"] = relationship(back_populates="list_items")
+
+
+class ListRecommendation(Base):
+    __tablename__ = "list_recommendations"
+
+    item_id: Mapped[int] = mapped_column(ForeignKey("list_items.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)

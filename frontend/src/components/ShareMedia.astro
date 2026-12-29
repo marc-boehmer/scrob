@@ -1,4 +1,6 @@
 ---
+import { m } from "../paraglide/messages.js";
+
 interface Props {
   title: string;
   mediaType: "movie" | "series";
@@ -65,6 +67,10 @@ const { title, mediaType, tmdbId, tvdbId, href, authenticated } = Astro.props;
             <div data-share-friends class="max-h-40 overflow-y-auto space-y-1">
               <p class="text-sm text-zinc-500 py-2">Loading friends…</p>
             </div>
+            <label class="flex items-start gap-2 mt-3 text-sm text-zinc-300 cursor-pointer">
+              <input type="checkbox" data-share-recommend class="accent-blue-500 mt-1" />
+              <span>{m.friend_recommend_checkbox()}</span>
+            </label>
             <button type="button" data-share-send disabled class="w-full mt-3 px-4 py-2.5 text-sm font-bold text-white bg-blue-600 hover:bg-blue-500 rounded-xl disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">Send</button>
           </>
         ) : (
@@ -87,6 +93,7 @@ const { title, mediaType, tmdbId, tvdbId, href, authenticated } = Astro.props;
     const closeButton = modal.querySelector<HTMLButtonElement>("[data-share-close]");
     const friendsContainer = modal.querySelector<HTMLElement>("[data-share-friends]");
     const commentInput = modal.querySelector<HTMLTextAreaElement>("[data-share-comment]");
+    const recommendInput = modal.querySelector<HTMLInputElement>("[data-share-recommend]");
     const sendButton = modal.querySelector<HTMLButtonElement>("[data-share-send]");
     const status = modal.querySelector<HTMLElement>("[data-share-status]");
     const title = modal.dataset.shareTitle ?? "";
@@ -253,6 +260,7 @@ const { title, mediaType, tmdbId, tvdbId, href, authenticated } = Astro.props;
             media_type: modal.dataset.shareType,
             title,
             comment: commentInput?.value.trim() || null,
+            recommend: recommendInput?.checked ?? false,
             tmdb_id: modal.dataset.shareTmdbId ? Number(modal.dataset.shareTmdbId) : null,
             tvdb_id: modal.dataset.shareTvdbId ? Number(modal.dataset.shareTvdbId) : null,
           }),

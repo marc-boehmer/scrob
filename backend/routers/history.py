@@ -30,6 +30,7 @@ from core.rewatch import get_active_rewatch, record_rewatch_progress, get_alread
 from core.media_runtime import effective_runtime_expression
 from core.watch_dedup import get_dedup_window_minutes, find_duplicate_watch_event, expand_to_same_episode_media_ids
 from core.enrichment import create_media_safely
+from core.friend_recommendations import remove_for_manual_watch
 from core.episode_order import get_episode_orders_for_series, get_tmdb_to_tvdb_positions, to_simkl_positions
 
 from dependencies import get_current_user, get_current_user_or_api_key
@@ -2965,6 +2966,7 @@ async def mark_as_watched(
                 PlaybackProgress.media_id == media.id,
             )
         )
+        await remove_for_manual_watch(db, current_user.id, [media.id])
     await db.commit()
 
     if event_in.completed:
@@ -3439,6 +3441,7 @@ async def mark_season_watched(
                 PlaybackProgress.media_id.in_(newly_watched),
             )
         )
+        await remove_for_manual_watch(db, current_user.id, newly_watched)
     await db.commit()
     if new_events:
         for event in new_events:
@@ -3764,6 +3767,7 @@ async def mark_show_watched(
                 PlaybackProgress.media_id.in_(all_newly_watched_ids),
             )
         )
+        await remove_for_manual_watch(db, current_user.id, all_newly_watched_ids)
     await db.commit()
     if all_new_events:
         for event in all_new_events:
@@ -4134,6 +4138,7 @@ async def auto_complete_manual_sessions(db: AsyncSession) -> None:
         select(PlaybackSession, Media)
         .join(Media, Media.id == PlaybackSession.media_id)
         .where(PlaybackSession.source == "manual", PlaybackSession.state == "playing")
+        .order_by(PlaybackSession.user_id, PlaybackSession.id)
     )
     completed: list[tuple[int, int]] = []  # (user_id, media_id)
     new_events: list[WatchEvent] = []
@@ -4164,6 +4169,7 @@ async def auto_complete_manual_sessions(db: AsyncSession) -> None:
             progress_percent=1.0,
         )
         db.add(event)
+        await remove_for_manual_watch(db, session.user_id, [session.media_id])
         new_events.append(event)
         completed.append((session.user_id, session.media_id))
     if completed:
@@ -4217,6 +4223,7 @@ async def complete_manual_session(
         progress_percent=1.0,
     )
     db.add(event)
+    await remove_for_manual_watch(db, current_user.id, [media_id])
     await db.commit()
 
     await record_rewatch_progress(db, current_user.id, media_id, event.id)

@@ -12,6 +12,9 @@ from core.watchlist_alerts import WATCHLIST_RELEASE, WATCHLIST_STREAMING
 from core.followup_alerts import FOLLOWUP_ALERT, followup_message
 from core.rating_reminders import RATING_REMINDER
 from core.notifications import FRIEND_MEDIA_SHARE, email_friend_media_share, sender_media_rating
+from core.friend_recommendations import (
+    add_recommendation, has_watched, in_recommendation_list, lock_recipient, resolve_recommended_media,
+)
 from db import get_db
 from dependencies import get_current_user
 from models.friendship import Friendship
@@ -29,6 +32,17 @@ RELEASE_ANNOUNCEMENT = "release_announcement"
 logger = logging.getLogger(__name__)
 
 GERMAN_RELEASE_ANNOUNCEMENTS = {
+    "Recommendations from friends": (
+        "Friends can recommend movies and shows when sharing them with you. "
+        "Find them in your private recommendation lists, dismiss titles you don't want to watch, "
+        "and choose whether to add recommendations you have already watched. "
+        "Titles are removed when you mark them watched in Scrob.",
+        "Empfehlungen von Freunden",
+        "Freunde können dir beim Teilen Filme und Serien empfehlen. "
+        "Du findest sie in deinen privaten Empfehlungslisten und kannst Titel entfernen, die du nicht sehen möchtest. "
+        "Bei bereits gesehenen Titeln entscheidest du, ob du sie erneut ansehen möchtest. "
+        "Titel werden entfernt, wenn du sie in Scrob als gesehen markierst.",
+    ),
     "Next Up now includes movie sequels": (
         "When a movie in a collection that you rated above 5 has a newer part that is already released "
         "and unwatched, it now appears in Next Up on your homepage and on the Next Up page. "
@@ -136,6 +150,7 @@ class MediaShareRequest(BaseModel):
     tmdb_id: int | None = Field(default=None, gt=0)
     tvdb_id: int | None = Field(default=None, gt=0)
     comment: str | None = Field(default=None, max_length=500)
+    recommend: bool = False
 
     @field_validator("recipient_ids")
     @classmethod
@@ -313,11 +328,23 @@ async def share_media(
         link = f"/show/tvdb/{body.tvdb_id}"
 
     rating = await sender_media_rating(db, current_user.id, body.media_type, body.tmdb_id, body.tvdb_id)
-    for recipient_id in body.recipient_ids:
+    media = None
+    if body.recommend:
+        media = await resolve_recommended_media(db, current_user.id, body.media_type, body.tmdb_id, body.tvdb_id)
+    for recipient_id in sorted(body.recipient_ids):
+        note_type = FRIEND_MEDIA_SHARE
+        if media:
+            await lock_recipient(db, recipient_id)
+            if await in_recommendation_list(db, recipient_id, media) or not await has_watched(db, recipient_id, media):
+                await add_recommendation(db, recipient_id, current_user.id, media)
+                note_type = "friend_recommendation"
+            else:
+                note_type = "friend_rewatch"
         db.add(Notification(
             user_id=recipient_id,
             actor_id=current_user.id,
-            type=FRIEND_MEDIA_SHARE,
+            type=note_type,
+            media_id=media.id if media else None,
             shared_media_title=body.title,
             shared_media_link=link,
             shared_comment=body.comment,
@@ -327,6 +354,54 @@ async def share_media(
     for recipient_id in body.recipient_ids:
         await email_friend_media_share(db, current_user.id, recipient_id, body.title, link, rating, body.comment)
     return {"sent": len(body.recipient_ids)}
+
+
+@router.post("/{notification_id}/recommendation")
+async def accept_rewatch_recommendation(
+    notification_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await lock_recipient(db, current_user.id)
+    note = (await db.execute(select(Notification).where(
+        Notification.id == notification_id, Notification.user_id == current_user.id,
+        Notification.type == "friend_rewatch",
+    ).with_for_update())).scalar_one_or_none()
+    if not note or not note.actor_id or not note.media_id:
+        raise HTTPException(status_code=404, detail="Recommendation not found")
+    media = await db.get(Media, note.media_id)
+    if not media:
+        raise HTTPException(status_code=404, detail="Media not found")
+    pending = (await db.execute(select(Notification).where(
+        Notification.user_id == current_user.id, Notification.media_id == media.id,
+        Notification.type == "friend_rewatch",
+    ).with_for_update())).scalars().all()
+    item = None
+    for recommendation in pending:
+        if recommendation.actor_id:
+            item = await add_recommendation(db, current_user.id, recommendation.actor_id, media)
+            recommendation.type = "friend_recommendation"
+    if item is None:
+        raise HTTPException(status_code=404, detail="Recommendation not found")
+    note.is_read = True
+    await db.commit()
+    return {"list_id": item.list_id}
+
+
+@router.delete("/{notification_id}/recommendation")
+async def decline_rewatch_recommendation(
+    notification_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(delete(Notification).where(
+        Notification.id == notification_id, Notification.user_id == current_user.id,
+        Notification.type == "friend_rewatch",
+    ).returning(Notification.id))
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Recommendation not found")
+    await db.commit()
+    return {"status": "dismissed"}
 
 
 @router.get("/share-rating")

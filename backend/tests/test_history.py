@@ -82,8 +82,16 @@ class _FakeSession:
         return _NestedTxn()
 
 
-class ManualEpisodeWatchTests(unittest.IsolatedAsyncioTestCase):
+class _ManualWatchTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        patcher = patch("routers.history.remove_for_manual_watch", new_callable=AsyncMock)
+        self.remove_recommendations = patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class ManualEpisodeWatchTests(_ManualWatchTests):
+    def setUp(self):
+        super().setUp()
         self.user = SimpleNamespace(id=7)
         self.show = SimpleNamespace(id=55, tmdb_id=277439, tvdb_id=None, canonical_source="tmdb")
         self.event = WatchEventCreate(
@@ -129,6 +137,7 @@ class ManualEpisodeWatchTests(unittest.IsolatedAsyncioTestCase):
 
         media = next(value for value in db.added if isinstance(value, Media))
         self.assertEqual(response["status"], "ok")
+        self.remove_recommendations.assert_awaited_once_with(db, 7, [media.id])
         self.assertEqual(media.show_id, self.show.id)
         self.assertEqual((media.season_number, media.episode_number), (1, 1))
         find_show.assert_awaited_once_with(db, 277439, "tmdb-key")
@@ -208,7 +217,7 @@ class ManualEpisodeWatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(303, push_call.kwargs["watched_at_by_media"])
 
 
-class UnknownWatchDateTests(unittest.IsolatedAsyncioTestCase):
+class UnknownWatchDateTests(_ManualWatchTests):
     async def _mark(self, payload: dict):
         media = Media(id=10, tmdb_id=550, media_type=MediaType.movie, title="Fight Club")
         # Five execute() calls: the media lookup, the new duplicate-watch check
@@ -280,7 +289,7 @@ _SEASON_PAYLOAD = {
 }
 
 
-class MarkSeasonWatchedDateTests(unittest.IsolatedAsyncioTestCase):
+class MarkSeasonWatchedDateTests(_ManualWatchTests):
     """Regression test for issue #92: marking a season watched had no way to
     pick a custom date or leave it unknown — every episode got watched_at=now()."""
 
@@ -298,6 +307,7 @@ class MarkSeasonWatchedDateTests(unittest.IsolatedAsyncioTestCase):
         ):
             body = history.SeasonWatchRequest(series_tmdb_id=100, season_number=1, **watched_at_kwargs)
             response = await history.mark_season_watched(body, db, SimpleNamespace(id=7))
+        self.remove_recommendations.assert_awaited_once_with(db, 7, [101])
         event = next(v for v in db.added if isinstance(v, WatchEvent))
         return response, event
 
@@ -318,7 +328,7 @@ class MarkSeasonWatchedDateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.watched_at, custom)
 
 
-class MarkShowWatchedDateTests(unittest.IsolatedAsyncioTestCase):
+class MarkShowWatchedDateTests(_ManualWatchTests):
     """Same regression as MarkSeasonWatchedDateTests, but for mark_show_watched."""
 
     async def _mark_show(self, **watched_at_kwargs) -> tuple[dict, WatchEvent]:
@@ -340,6 +350,7 @@ class MarkShowWatchedDateTests(unittest.IsolatedAsyncioTestCase):
         ):
             body = history.ShowWatchRequest(series_tmdb_id=100, **watched_at_kwargs)
             response = await history.mark_show_watched(body, db, SimpleNamespace(id=7))
+        self.remove_recommendations.assert_awaited_once_with(db, 7, [101])
         event = next(v for v in db.added if isinstance(v, WatchEvent))
         return response, event
 

@@ -944,7 +944,7 @@ const bottomNavItem = (active: boolean) =>
 
       type NotifItem = {
         id: number;
-        type: 'friend_request' | 'friend_rating' | 'friend_media_share' | 'watchlist_release' | 'watchlist_streaming' | 'followup_alert' | 'rating_reminder' | 'release_announcement';
+        type: 'friend_request' | 'friend_rating' | 'friend_media_share' | 'friend_recommendation' | 'friend_rewatch' | 'watchlist_release' | 'watchlist_streaming' | 'followup_alert' | 'rating_reminder' | 'release_announcement';
         is_read: boolean;
         created_at: string;
         actor: { id: number; display_name: string } | null;
@@ -1004,6 +1004,12 @@ const bottomNavItem = (active: boolean) =>
         if (n.type === 'friend_media_share') {
           return { text: m.notifications_title_shared({ title: media?.title ?? m.notifications_a_title(), rating }), href: media?.link ?? `/profile/${actorId}` };
         }
+        if (n.type === 'friend_recommendation') {
+          return { text: m.friend_recommendation_added({ title: media?.title ?? m.notifications_a_title() }), href: '/lists' };
+        }
+        if (n.type === 'friend_rewatch') {
+          return { text: m.friend_recommendation_rewatch({ title: media?.title ?? m.notifications_a_title() }), href: media?.link ?? '/lists' };
+        }
         let what = media?.title ?? m.notifications_a_title();
         if (media?.type === 'episode' && media.season_number != null && media.episode_number != null) what += ` S${media.season_number}E${media.episode_number}`;
         else if (media?.type === 'series' && media.season_number != null) what += ` – ${m.notifications_season()} ${media.season_number}`;
@@ -1056,7 +1062,7 @@ const bottomNavItem = (active: boolean) =>
           when.className = 'block text-xs text-zinc-500 mt-0.5';
           when.textContent = timeAgo(n.created_at);
           body.append(msg);
-          if (n.type === 'friend_media_share' && n.comment) {
+          if (['friend_media_share', 'friend_recommendation', 'friend_rewatch'].includes(n.type) && n.comment) {
             const note = document.createElement('span');
             note.className = 'block text-xs text-zinc-400 italic mt-1 whitespace-pre-wrap break-words';
             note.textContent = `“${n.comment}”`;
@@ -1091,6 +1097,43 @@ const bottomNavItem = (active: boolean) =>
               respond('✕', m.notifications_decline_friend(), 'border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20', 'DELETE', ''),
             );
             li.append(a, actions);
+          } else if (n.type === 'friend_rewatch') {
+            const action = document.createElement('button');
+            action.type = 'button';
+            action.className = 'mx-4 mb-3 px-3 py-1.5 text-xs font-bold rounded-lg bg-blue-600 hover:bg-blue-500 text-white cursor-pointer';
+            action.textContent = m.friend_recommendation_accept();
+            action.addEventListener('click', async () => {
+              action.disabled = true;
+              decline.disabled = true;
+              try {
+                const res = await fetch(`/api/proxy/notifications/${n.id}/recommendation`, { method: 'POST', headers: authHeaders() });
+                if (!res.ok) throw new Error();
+                const data = await res.json() as { list_id: number };
+                window.location.assign(`/list/${data.list_id}`);
+              } catch {
+                action.textContent = m.friend_recommendation_failed();
+                action.disabled = false;
+                decline.disabled = false;
+              }
+            });
+            const decline = document.createElement('button');
+            decline.type = 'button';
+            decline.className = 'mr-4 mb-3 px-3 py-1.5 text-xs font-bold rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer';
+            decline.textContent = m.friend_recommendation_decline();
+            decline.addEventListener('click', async () => {
+              decline.disabled = true;
+              action.disabled = true;
+              try {
+                const res = await fetch(`/api/proxy/notifications/${n.id}/recommendation`, { method: 'DELETE', headers: authHeaders() });
+                if (!res.ok) throw new Error();
+                await loadNotifications();
+              } catch {
+                decline.textContent = m.friend_recommendation_failed();
+                decline.disabled = false;
+                action.disabled = false;
+              }
+            });
+            li.append(a, action, decline);
           } else {
             li.append(a);
           }
@@ -1910,10 +1953,10 @@ const bottomNavItem = (active: boolean) =>
       popover.classList.remove('hidden');
 
       // Fetch lists
-      let lists: { id: number; name: string }[] = [];
+      let lists: { id: number; name: string; recommendation_type?: string | null }[] = [];
       try {
         const data = await apiFetch('/lists');
-        lists = data.lists ?? [];
+        lists = (data.lists ?? []).filter((list: { recommendation_type?: string | null }) => !list.recommendation_type);
       } catch { lists = []; }
 
       const currentLists: number[] = JSON.parse(btn.dataset.inLists ?? '[]');

@@ -14,7 +14,7 @@ from sqlalchemy import select, delete, func, and_, or_
 from sqlalchemy.orm import selectinload, aliased
 
 from db import get_db, engine
-from models.lists import List as ListModel, ListItem
+from models.lists import List as ListModel, ListItem, ListRecommendation
 from models.media import Media
 from models.base import MediaType, PrivacyLevel
 from models.show import Show as ShowModel
@@ -105,6 +105,7 @@ def _format_list(lst: ListModel) -> dict:
         "description": lst.description,
         "privacy_level": lst.privacy_level,
         "is_watchlist": lst.is_watchlist,
+        "recommendation_type": lst.recommendation_type,
         "item_count": len(lst.items),
         "created_at": lst.created_at.isoformat(),
         "updated_at": lst.updated_at.isoformat(),
@@ -899,6 +900,19 @@ async def get_list(
 
     items_sorted = sorted(lst.items, key=lambda x: (x.sort_order, x.added_at))
     formatted_items = [_format_item(i) for i in items_sorted]
+    if lst.recommendation_type and items_sorted:
+        from routers.friends import _people
+
+        recommendations = (await db.execute(select(
+            ListRecommendation.item_id, ListRecommendation.user_id,
+        ).where(ListRecommendation.item_id.in_([item.id for item in items_sorted])))).all()
+        people = await _people(db, list({user_id for _, user_id in recommendations}))
+        by_item: dict[int, list[dict]] = {}
+        for item_id, user_id in recommendations:
+            if user_id in people:
+                by_item.setdefault(item_id, []).append(people[user_id])
+        for item in formatted_items:
+            item["recommended_by"] = by_item.get(item["id"], [])
 
     # Fill in missing poster/release_date for series items from the Show table,
     # and attach show_title/show_poster_path/show_tvdb_id for season items -
@@ -1288,6 +1302,9 @@ async def add_list_item(
     lst = list_result.scalar_one_or_none()
     if not lst:
         raise HTTPException(status_code=404, detail="List not found")
+
+    if lst.recommendation_type:
+        raise HTTPException(status_code=400, detail="Friends add titles to recommendation lists")
 
     if body.season_number is not None and body.media_type != MediaType.series:
         raise HTTPException(status_code=400, detail="season_number is only valid for media_type=series")

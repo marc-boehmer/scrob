@@ -1235,7 +1235,9 @@ async def _run_wetrakr_push(user_id: int, job_id: int) -> None:
             local_lists: list = []
             if settings.wetrakr_push_lists and not quota_hit:
                 lists_pushed = True
-                lists_result = await db.execute(select(ListModel).where(ListModel.user_id == user_id))
+                lists_result = await db.execute(select(ListModel).where(
+                    ListModel.user_id == user_id, ListModel.recommendation_type.is_(None),
+                ))
                 local_lists = lists_result.scalars().all()
                 if lists_since is not None:
                     # Only lists that are new or gained items since the last

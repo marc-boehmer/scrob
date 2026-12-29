@@ -1,5 +1,13 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
+  "friend_recommend_checkbox": "Recommander ce titre (l'ajouter aux listes de recommandations de vos amis)",
+  "friend_recommended_by": "Recommandé par {names}",
+  "friend_recommendation_added": " a ajouté {title} à vos recommandations",
+  "friend_recommendation_rewatch": " recommande {title}, que vous avez déjà vu. Le revoir ?",
+  "friend_recommendation_accept": "Ajouter aux recommandations",
+  "friend_recommendation_decline": "Non merci",
+  "friend_recommendation_failed": "Impossible d'ajouter cette recommandation. Réessayez.",
+  "friend_recommendation_dismiss": "Je ne veux pas regarder",
   "upcoming_banner_title": "À venir",
   "upcoming_release_date": "Date de sortie : {date}",
   "upcoming_date_unknown": "Date de sortie non annoncée",

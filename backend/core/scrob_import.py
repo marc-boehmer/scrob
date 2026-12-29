@@ -562,7 +562,9 @@ async def apply_scrob_import(
             if not name:
                 continue
 
-            existing_list_result = await db.execute(select(ListModel).where(ListModel.user_id == user_id, ListModel.name == name))
+            existing_list_result = await db.execute(select(ListModel).where(
+                ListModel.user_id == user_id, ListModel.name == name, ListModel.recommendation_type.is_(None),
+            ))
             local_list = existing_list_result.scalar_one_or_none()
             if not local_list:
                 try:

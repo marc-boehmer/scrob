@@ -300,6 +300,7 @@ export interface UserList {
   // The user's native watchlist: every service's watchlist syncs with it,
   // and it can't be deleted.
   is_watchlist?: boolean;
+  recommendation_type?: "movie" | "series" | null;
   item_count: number;
   created_at: string;
   updated_at: string;
@@ -316,6 +317,7 @@ export interface ListItemEntry {
   added_at: string;
   sort_order: number;
   notes: string | null;
+  recommended_by?: { id: number; display_name: string; avatar_url: string | null }[];
   media: MediaItem;
 }
 
