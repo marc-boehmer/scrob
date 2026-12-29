@@ -1554,6 +1554,7 @@ async def get_show(
                 or (tmdb_extra or show.tmdb_data or {}).get("external_ids", {}).get("tvdb_id")
             ),
             "seasons_meta": enhanced_seasons_meta,
+            "announcement_seasons": (tmdb_extra or {}).get("seasons", base_seasons_meta),
             "original_language": (show.tmdb_data or {}).get("original_language") or (tmdb_extra or {}).get("original_language"),
             "age_rating": _extract_show_content_rating(tmdb_extra) if tmdb_extra else None,
             "imdb_id": (tmdb_extra or show.tmdb_data or {}).get("external_ids", {}).get("imdb_id"),
@@ -1723,6 +1724,7 @@ async def get_show(
                 }
                 for s in data.get("seasons", [])
             ],
+            "announcement_seasons": data.get("seasons", []),
             "seasons": {},
             "season_states": season_states_tmdb,
             "where_to_watch": where_to_watch,

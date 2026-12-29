@@ -1,5 +1,12 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
+  "upcoming_banner_title": "Demnächst",
+  "upcoming_release_date": "Veröffentlichung: {date}",
+  "upcoming_date_unknown": "Veröffentlichungsdatum noch nicht bekannt",
+  "search_new_season_soon": "Neue Staffel kommt",
+  "search_show_soon": "Serie kommt bald",
+  "search_movie_soon": "Film kommt bald",
+  "search_new_movie_soon": "Neuer Film bald",
   "settings_ui_language_title": "Sprache der Oberfläche",
   "settings_ui_language_description": "Sprache für Menüs, Schaltflächen und Meldungen. Für Titel und Inhaltsangaben gilt die in deinem Profil gewählte Metadatensprache.",
   "settings_ui_language_save_failed": "Die Sprache der Oberfläche konnte nicht gespeichert werden.",

@@ -1,0 +1,33 @@
+---
+import { formatDate } from "../lib/format";
+import { m } from "../paraglide/messages.js";
+
+interface Entry {
+  title: string;
+  date?: string | null;
+  href?: string;
+}
+
+interface Props {
+  entries: Entry[];
+}
+
+const { entries } = Astro.props;
+---
+
+{entries.length > 0 && (
+  <aside class="mb-8 rounded-2xl border border-blue-500/30 bg-blue-950/60 p-5 text-blue-100">
+    <h2 class="font-bold">{m.upcoming_banner_title()}</h2>
+    <ul class="mt-2 space-y-1 text-sm">
+      {entries.map((entry) => (
+        <li>
+          {entry.href ? <a href={entry.href} class="font-semibold underline underline-offset-2 hover:text-white">{entry.title}</a> : <span class="font-semibold">{entry.title}</span>}
+          {" — "}
+          {entry.date
+            ? m.upcoming_release_date({ date: formatDate(entry.date + "T00:00:00Z", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" }) })
+            : m.upcoming_date_unknown()}
+        </li>
+      ))}
+    </ul>
+  </aside>
+)}

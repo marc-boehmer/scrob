@@ -12,11 +12,13 @@ import CastCrewSection from "../../../components/CastCrewSection.astro";
 import VideoPlayer from "../../../components/VideoPlayer.astro";
 import ManualScrobble from "../../../components/ManualScrobble.astro";
 import TrailerButton from "../../../components/TrailerButton.astro";
+import UpcomingBanner from "../../../components/UpcomingBanner.astro";
 import { api, type MediaItem } from "../../../lib/api";
 import { ratingPosterUrl } from "../../../lib/posters";
 import { escapeHtml, formatDate, formatRating } from "../../../lib/format";
 import { languageName, movieStatusLabel } from "../../../lib/labels";
 import { m } from "../../../paraglide/messages.js";
+import { upcomingMovies } from "../../../lib/upcomingReleases";
 export const prerender = false;
 
 const { type, id } = Astro.params;
@@ -41,6 +43,13 @@ const rating = item?.tmdb_rating ? formatRating(item.tmdb_rating) : null;
 const isEpisode = item?.type === "episode";
 const isMovie = item?.type === "movie";
 const collection = item?.collection;
+const announcements = isMovie && item
+  ? upcomingMovies(item, collection?.parts ?? []).map((movie) => ({
+      title: movie.title,
+      date: movie.release_date,
+      href: movie.tmdb_id !== item.tmdb_id ? `/movie/${movie.tmdb_id}` : undefined,
+    }))
+  : [];
 const posterPath = item && !isEpisode
   ? ratingPosterUrl(item.poster_path, item, Astro.locals.hasRpdbKey)
   : item?.poster_path;
@@ -117,6 +126,8 @@ const shareDescription = isMovie
           <span class="text-zinc-700">/</span>
           <span class="text-zinc-100 font-bold truncate">{item.title}</span>
         </nav>
+
+        <UpcomingBanner entries={announcements} />
 
         <div class="flex flex-col md:flex-row gap-8 lg:gap-12">
           <!-- Poster -->

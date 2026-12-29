@@ -27,6 +27,180 @@ class AnonymousCatalogAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 401)
 
 
+class SearchUpcomingSeasonsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tmdb_results_use_live_metadata_and_keep_local_fallback_on_error(self):
+        rows = SimpleNamespace(all=lambda: [
+            (2, "2000-01-01", "Returning Series", {"seasons": [{"season_number": 3, "air_date": None, "name": "Private metadata"}]})
+        ])
+        db = SimpleNamespace(execute=AsyncMock(return_value=rows))
+
+        async def fetch(show_id, api_key):
+            if show_id == 2:
+                raise media_router.tmdb.TMDBUnavailable("unavailable")
+            if show_id == 3:
+                return {"status": "Planned"}
+            return {"first_air_date": "2025-01-01", "status": "Returning Series", "seasons": [{"season_number": 4, "air_date": "2027-01-01", "name": "Extra"}]}
+
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router.tmdb, "get_show_light", AsyncMock(side_effect=fetch)) as lookup,
+            self.assertLogs(media_router.logger, level="ERROR"),
+        ):
+            result = await media_router.search_upcoming_seasons(
+                ids=[1, 2, 1, 3], provider="tmdb", db=db, current_user=SimpleNamespace(id=7)
+            )
+        self.assertEqual(lookup.await_count, 3)
+        self.assertEqual(result, {
+            1: {"first_air_date": "2025-01-01", "status": "Returning Series", "seasons": [{"season_number": 4, "air_date": "2027-01-01"}]},
+            2: {"first_air_date": "2000-01-01", "status": "Returning Series", "seasons": [{"season_number": 3, "air_date": None}]},
+            3: {"first_air_date": None, "status": "Planned", "seasons": []},
+        })
+
+    async def test_no_tmdb_key_uses_local_seasons(self):
+        rows = SimpleNamespace(all=lambda: [(1, "2000-01-01", "Returning Series", {"seasons": [{"season_number": 2, "air_date": None}]})])
+        db = SimpleNamespace(execute=AsyncMock(return_value=rows))
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value=None)),
+            patch.object(media_router, "check_tmdb_key", return_value=False),
+            patch.object(media_router.tmdb, "get_show_light", AsyncMock()) as lookup,
+        ):
+            result = await media_router.search_upcoming_seasons(
+                ids=[1], provider="tmdb", db=db, current_user=SimpleNamespace(id=7)
+            )
+        lookup.assert_not_awaited()
+        self.assertEqual(result, {1: {"first_air_date": "2000-01-01", "status": "Returning Series", "seasons": [{"season_number": 2, "air_date": None}]}})
+
+    async def test_tvdb_results_use_official_seasons(self):
+        from core import tvdb
+        from routers import shows
+
+        raw = {"firstAired": "2027-01-01", "status": {"name": "Upcoming"}, "seasons": [
+            {"number": 2, "type": {"type": "official"}, "premiereDate": "2027-01-01"},
+            {"number": 3, "type": {"type": "dvd"}},
+        ]}
+        with (
+            patch.object(shows, "get_user_tvdb_key", AsyncMock(return_value="key")),
+            patch.object(tvdb, "get_series", AsyncMock(return_value=raw)),
+        ):
+            result = await media_router.search_upcoming_seasons(
+                ids=[5], provider="tvdb", db=SimpleNamespace(), current_user=SimpleNamespace(id=7)
+            )
+        self.assertEqual(result, {5: {"first_air_date": "2027-01-01", "status": "Upcoming", "seasons": [{"season_number": 2, "air_date": "2027-01-01"}]}})
+
+
+class SearchUpcomingSeasonsHttpTests(unittest.TestCase):
+    def test_batch_validation_and_json_response(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        app = FastAPI()
+        app.include_router(media_router.router, prefix="/media")
+        rows = SimpleNamespace(all=lambda: [])
+        app.dependency_overrides[media_router.get_db] = lambda: SimpleNamespace(execute=AsyncMock(return_value=rows))
+        app.dependency_overrides[media_router.get_optional_user_or_api_key] = lambda: SimpleNamespace(id=7)
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router.tmdb, "get_show_light", AsyncMock(return_value={
+                "seasons": [{"season_number": 2, "air_date": "2027-01-01"}]
+            })),
+            TestClient(app) as client,
+        ):
+            response = client.get("/media/search-upcoming-seasons?ids=42")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {"42": {"first_air_date": None, "status": None, "seasons": [{"season_number": 2, "air_date": "2027-01-01"}]}})
+            self.assertEqual(client.get("/media/search-upcoming-seasons?ids=0").status_code, 422)
+            self.assertEqual(client.get("/media/search-upcoming-seasons", params=[("ids", str(i)) for i in range(1, 62)]).status_code, 422)
+
+
+class SearchUpcomingMoviesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_movies_share_collection_lookup_and_get_undated_status(self):
+        db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
+        movie_data = {
+            1: {"id": 1, "title": "First", "release_date": "2000-01-01", "belongs_to_collection": {"id": 10}},
+            2: {"id": 2, "title": "Second", "release_date": "2001-01-01", "belongs_to_collection": {"id": 10}},
+            4: {"id": 4, "title": "Planned", "status": "Planned"},
+            5: {"id": 5, "title": "Old", "status": "Released"},
+            6: {"id": 6, "title": "Upcoming", "status": "In Production"},
+        }
+        parts = [
+            {"id": 1, "title": "First", "release_date": "2000-01-01"},
+            {"id": 3, "title": "Future", "release_date": "2999-01-01"},
+            {"id": 4, "title": "Planned", "release_date": ""},
+            {"id": 5, "title": "Old", "release_date": ""},
+        ]
+        async def movie(movie_id, api_key):
+            return movie_data[movie_id]
+
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router.tmdb, "get_movie_light", AsyncMock(side_effect=movie)) as lookup,
+            patch.object(media_router.tmdb, "get_collection", AsyncMock(return_value={"parts": parts})) as collection,
+        ):
+            result = await media_router.search_upcoming_movies(
+                ids=[1, 2, 1, 6], db=db, current_user=SimpleNamespace(id=7)
+            )
+        collection.assert_awaited_once_with(10, api_key="key")
+        self.assertEqual(lookup.await_count, 5)
+        self.assertEqual(result[1]["parts"][2]["status"], "Planned")
+        self.assertEqual(result[2]["parts"][3]["status"], "Released")
+        self.assertEqual(result[6]["current"]["status"], "In Production")
+
+    async def test_no_key_uses_local_movie_and_collection_metadata(self):
+        rows = [(1, "Local", "2000-01-01", "Released", {"collection": {"parts": [
+            {"tmdb_id": 2, "title": "Upcoming", "release_date": "2999-01-01"}
+        ]}})]
+        db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: rows)))
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value=None)),
+            patch.object(media_router, "check_tmdb_key", return_value=False),
+            patch.object(media_router.tmdb, "get_movie_light", AsyncMock()) as lookup,
+        ):
+            result = await media_router.search_upcoming_movies(ids=[1], db=db, current_user=SimpleNamespace(id=7))
+        lookup.assert_not_awaited()
+        self.assertEqual(result[1]["parts"][0]["tmdb_id"], 2)
+        self.assertEqual(result[1]["parts"][0]["release_date"], "2999-01-01")
+
+    async def test_unavailable_tmdb_uses_local_metadata(self):
+        rows = [(1, "Local", "2999-01-01", "Planned", {})]
+        db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: rows)))
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router.tmdb, "get_movie_light", AsyncMock(side_effect=media_router.tmdb.TMDBUnavailable("unavailable"))),
+            self.assertLogs(media_router.logger, level="ERROR"),
+        ):
+            result = await media_router.search_upcoming_movies(ids=[1], db=db, current_user=SimpleNamespace(id=7))
+        self.assertEqual(result[1]["current"]["release_date"], "2999-01-01")
+
+
+class SearchUpcomingMoviesHttpTests(unittest.TestCase):
+    def test_batch_response_and_validation(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        app = FastAPI()
+        app.include_router(media_router.router, prefix="/media")
+        rows = SimpleNamespace(all=lambda: [])
+        app.dependency_overrides[media_router.get_db] = lambda: SimpleNamespace(execute=AsyncMock(return_value=rows))
+        app.dependency_overrides[media_router.get_optional_user_or_api_key] = lambda: SimpleNamespace(id=7)
+        with (
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router.tmdb, "get_movie_light", AsyncMock(return_value={
+                "id": 42, "title": "Upcoming", "status": "Planned"
+            })),
+            TestClient(app) as client,
+        ):
+            response = client.get("/media/search-upcoming-movies?ids=42")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["42"]["current"]["status"], "Planned")
+            self.assertEqual(client.get("/media/search-upcoming-movies?ids=0").status_code, 422)
+            self.assertEqual(client.get("/media/search-upcoming-movies", params=[("ids", str(i)) for i in range(1, 62)]).status_code, 422)
+
+
 def _pos(sid, canon_season, canon_episode, display_season, display_episode, order_key="tvdb:dvd"):
     return ShowEpisodePosition(
         series_tmdb_id=sid, order_key=order_key,

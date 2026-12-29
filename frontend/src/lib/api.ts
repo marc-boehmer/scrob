@@ -1147,6 +1147,7 @@ export interface Show {
   request_enabled?: boolean;
   seasons: Record<string, MediaItem[]>;
   seasons_meta: SeasonMeta[];
+  announcement_seasons?: Pick<SeasonMeta, "season_number" | "air_date">[];
   season_states: Record<number, SeasonState>;
   cast: CastMember[];
   crew: CrewMember[];

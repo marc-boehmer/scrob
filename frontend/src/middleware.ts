@@ -47,8 +47,8 @@ const PUBLIC_TRAILER_PROXY_RE = /^\/api\/proxy\/media\/(?:movie|series)\/\d+\/tr
 // above, otherwise the fetch() gets redirected to /login (see the matching
 // comment on PUBLIC_MEDIA_ROWS_PROXY_RE below for why that looks like a
 // silent failure instead of an obvious one).
-// The nav search box's preview dropdown fetches /media/search the same way.
-const PUBLIC_TVDB_SEARCH_PROXY_RE = /^\/api\/proxy\/media\/search(?:-tvdb)?\/?$/;
+// Search results and the nav preview also fetch upcoming season metadata.
+const PUBLIC_TVDB_SEARCH_PROXY_RE = /^\/api\/proxy\/media\/search(?:-tvdb|-upcoming-seasons|-upcoming-movies)?\/?$/;
 // The homepage's and /discover's data rows are loaded client-side straight
 // from the backend proxy (not a same-origin partial), so the proxy path
 // itself needs the same allowance - otherwise the fetch() gets redirected to

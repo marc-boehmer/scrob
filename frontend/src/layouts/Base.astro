@@ -793,6 +793,9 @@ const bottomNavItem = (active: boolean) =>
   </script>
 
   <script>
+    import { m } from '../paraglide/messages.js';
+    import { loadUpcomingMovies, loadUpcomingSeasons } from '../lib/searchUpcomingSeasons';
+
     // ── Search preview dropdown ────────────────────────────────────────────────
     // Typing in the nav search box shows the top matches (movies and shows)
     // right under it. TMDB's search already tolerates imprecise spelling.
@@ -823,7 +826,7 @@ const bottomNavItem = (active: boolean) =>
       let active = -1;
 
       const rows = () => Array.from(panel.querySelectorAll<HTMLAnchorElement>('a[data-preview-row]'));
-      const close = () => { panel.classList.add('hidden'); active = -1; };
+      const close = () => { controller?.abort(); panel.classList.add('hidden'); active = -1; };
       const highlight = (i: number) => {
         const r = rows();
         active = r.length ? (i + r.length) % r.length : -1;
@@ -856,7 +859,7 @@ const bottomNavItem = (active: boolean) =>
             img.appendChild(el);
           }
           const text = document.createElement('div');
-          text.className = 'min-w-0';
+          text.className = 'min-w-0 flex-1';
           const title = document.createElement('div');
           title.className = 'text-sm font-semibold text-zinc-100 truncate';
           title.textContent = it.title;
@@ -866,6 +869,14 @@ const bottomNavItem = (active: boolean) =>
           meta.textContent = `${it.type === 'movie' ? 'Movie' : 'Show'}${year ? ` · ${year}` : ''}`;
           text.append(title, meta);
           a.append(img, text);
+          if ((it.type === 'series' || it.type === 'movie') && it.tmdb_id) {
+            const badge = document.createElement('span');
+            badge.hidden = true;
+            badge.dataset.upcomingProvider = it.type === 'movie' ? 'movie' : 'tmdb';
+            badge.dataset.upcomingId = String(it.tmdb_id);
+            badge.className = 'shrink-0 max-w-[40%] rounded-md bg-blue-600/90 px-2 py-1 text-center text-[10px] font-bold leading-tight text-white';
+            a.appendChild(badge);
+          }
           panel.appendChild(a);
         }
         const all = document.createElement('a');
@@ -878,16 +889,19 @@ const bottomNavItem = (active: boolean) =>
 
       async function run(q: string) {
         controller?.abort();
-        controller = new AbortController();
+        const request = new AbortController();
+        controller = request;
         try {
-          const res = await fetch(`/api/proxy/media/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+          const res = await fetch(`/api/proxy/media/search?q=${encodeURIComponent(q)}`, { signal: request.signal });
           if (!res.ok) return;
           const data = await res.json() as { results?: PreviewItem[] };
-          if (input.value.trim() !== q) return;
+          if (request.signal.aborted || input.value.trim() !== q) return;
           const items = (data.results ?? [])
             .filter((r) => (r.type === 'movie' || r.type === 'series') && r.tmdb_id)
             .slice(0, 6);
           render(q, items);
+          void loadUpcomingSeasons('tmdb', panel, request.signal, { show: m.search_show_soon(), season: m.search_new_season_soon() });
+          void loadUpcomingMovies(panel, request.signal, { current: m.search_movie_soon(), collection: m.search_new_movie_soon() });
         } catch {
           // aborted or failed - leave the dropdown as it is
         }
@@ -895,8 +909,9 @@ const bottomNavItem = (active: boolean) =>
 
       input.addEventListener('input', () => {
         clearTimeout(timer);
+        controller?.abort();
         const q = input.value.trim();
-        if (q.length < 2) { controller?.abort(); close(); return; }
+        if (q.length < 2) { close(); return; }
         timer = setTimeout(() => run(q), 200);
       });
       input.addEventListener('keydown', (e) => {

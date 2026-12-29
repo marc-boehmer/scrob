@@ -1,5 +1,12 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
+  "upcoming_banner_title": "Em breve",
+  "upcoming_release_date": "Data de estreia: {date}",
+  "upcoming_date_unknown": "Data de estreia ainda não anunciada",
+  "search_new_season_soon": "Nova temporada em breve",
+  "search_show_soon": "Série em breve",
+  "search_movie_soon": "Filme em breve",
+  "search_new_movie_soon": "Novo filme em breve",
   "settings_ui_language_title": "Idioma da interface",
   "settings_ui_language_description": "Idioma dos menus, botões e mensagens. Os títulos e sinopses seguem o idioma dos metadados definido no seu perfil.",
   "settings_ui_language_save_failed": "Não foi possível guardar o idioma da interface.",

@@ -13,11 +13,13 @@ import TraktCommentsSection from "../../../components/TraktCommentsSection.astro
 import CastCrewSection from "../../../components/CastCrewSection.astro";
 import EpisodeOrderSelector from "../../../components/EpisodeOrderSelector.astro";
 import TvdbAttribution from "../../../components/TvdbAttribution.astro";
+import UpcomingBanner from "../../../components/UpcomingBanner.astro";
 import { api, type TvdbShow } from "../../../lib/api";
 import { formatSeasonTitle } from "../../../lib/media-format";
 import { countAiredRegularSeasons } from "../../../lib/seasonCount";
 import { ratingPosterUrl } from "../../../lib/posters";
 import { formatRating } from "../../../lib/format";
+import { upcomingSeasons } from "../../../lib/upcomingReleases";
 export const prerender = false;
 
 const { id } = Astro.params;
@@ -59,6 +61,10 @@ const posterPath = show
   ? ratingPosterUrl(show.poster_path, { type: "series", tmdb_id: show.tmdb_id_cross, tvdb_id: show.tvdb_id, imdb_id: show.imdb_id }, Astro.locals.hasRpdbKey)
   : null;
 const shareDescription = show?.overview?.trim() || (show ? m.media_share_description({ title: show.title }) : undefined);
+const announcements = upcomingSeasons(show?.seasons_meta ?? []).map((s) => ({
+  title: m.media_season_number({ number: s.season_number }),
+  date: s.air_date,
+}));
 ---
 
 <Base
@@ -99,6 +105,8 @@ const shareDescription = show?.overview?.trim() || (show ? m.media_share_descrip
           <span class="text-zinc-700">/</span>
           <span class="text-zinc-100 font-bold truncate">{show.title}</span>
         </nav>
+
+        <UpcomingBanner entries={announcements} />
 
         <div class="flex flex-col md:flex-row gap-8 lg:gap-12">
           <!-- Poster -->

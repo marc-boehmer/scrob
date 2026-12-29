@@ -1183,6 +1183,161 @@ async def search_tvdb(
     return results
 
 
+@router.get("/search-upcoming-seasons")
+async def search_upcoming_seasons(
+    ids: list[Annotated[int, Field(gt=0)]] = Query(..., max_length=60),
+    provider: Literal["tmdb", "tvdb"] = "tmdb",
+    db: AsyncSession = Depends(get_db),
+    current_user: User | None = Depends(get_optional_user_or_api_key),
+):
+    if current_user is None:
+        await require_anon_nav_allowed(db)
+    user_id = current_user.id if current_user else ANON_USER_ID
+    unique_ids = list(dict.fromkeys(ids))
+    seasons_by_id: dict[int, dict] = {}
+
+    def normalized_seasons(seasons: list) -> list:
+        return [
+            {"season_number": s.get("season_number"), "air_date": s.get("air_date")}
+            for s in seasons if isinstance(s, dict) and isinstance(s.get("season_number"), int)
+        ]
+
+    if provider == "tmdb":
+        rows = await db.execute(
+            select(ShowModel.tmdb_id, ShowModel.first_air_date, ShowModel.status, ShowModel.tmdb_data)
+            .where(ShowModel.tmdb_id.in_(unique_ids))
+        )
+        for show_id, first_air_date, status, data in rows.all():
+            seasons = (data or {}).get("seasons")
+            seasons_by_id[show_id] = {
+                "first_air_date": first_air_date or (data or {}).get("first_air_date"),
+                "status": status or (data or {}).get("status"),
+                "seasons": normalized_seasons(seasons) if isinstance(seasons, list) else [],
+            }
+        api_key = await get_user_tmdb_key(db, user_id)
+        if not check_tmdb_key(api_key):
+            return seasons_by_id
+    else:
+        from core import tvdb as tvdb_client
+        from routers.shows import get_user_tvdb_key
+
+        api_key = await get_user_tvdb_key(db, user_id)
+        if not api_key:
+            raise HTTPException(status_code=400, detail="TVDB API key not configured")
+
+    semaphore = asyncio.Semaphore(5)
+
+    async def fetch_seasons(show_id: int) -> None:
+        async with semaphore:
+            try:
+                if provider == "tmdb":
+                    data = await tmdb.get_show_light(show_id, api_key=api_key)
+                else:
+                    raw = await tvdb_client.get_series(show_id, api_key)
+                    data = tvdb_client.format_series(raw)
+                seasons = data.get("seasons")
+                if isinstance(seasons, list) or data.get("first_air_date") or data.get("status"):
+                    previous = seasons_by_id.get(show_id, {})
+                    seasons_by_id[show_id] = {
+                        "first_air_date": data.get("first_air_date") or previous.get("first_air_date"),
+                        "status": data.get("status") or previous.get("status"),
+                        "seasons": normalized_seasons(seasons) if isinstance(seasons, list) else previous.get("seasons", []),
+                    }
+            except (httpx.HTTPError, tmdb.TMDBUnavailable):
+                logger.exception("Could not retrieve %s seasons for search result %s", provider, show_id)
+
+    await asyncio.gather(*(fetch_seasons(show_id) for show_id in unique_ids))
+    return seasons_by_id
+
+
+async def _movie_light_details(ids: set[int], api_key: str | None, semaphore: asyncio.Semaphore) -> dict[int, dict]:
+    async def fetch(movie_id: int) -> tuple[int, dict]:
+        async with semaphore:
+            try:
+                return movie_id, await tmdb.get_movie_light(movie_id, api_key=api_key)
+            except (httpx.HTTPError, tmdb.TMDBUnavailable):
+                logger.exception("Could not retrieve details for movie %s", movie_id)
+                return movie_id, {}
+
+    return dict(await asyncio.gather(*(fetch(movie_id) for movie_id in ids)))
+
+
+@router.get("/search-upcoming-movies")
+async def search_upcoming_movies(
+    ids: list[Annotated[int, Field(gt=0)]] = Query(..., max_length=60),
+    db: AsyncSession = Depends(get_db),
+    current_user: User | None = Depends(get_optional_user_or_api_key),
+):
+    if current_user is None:
+        await require_anon_nav_allowed(db)
+    user_id = current_user.id if current_user else ANON_USER_ID
+    unique_ids = set(ids)
+    rows = await db.execute(
+        select(Media.tmdb_id, Media.title, Media.release_date, Media.status, Media.tmdb_data)
+        .where(Media.tmdb_id.in_(unique_ids), Media.media_type == MediaType.movie)
+    )
+    local = {
+        movie_id: {"id": movie_id, "title": title, "release_date": release_date, "status": status, "local_data": data or {}}
+        for movie_id, title, release_date, status, data in rows.all()
+    }
+    api_key = await get_user_tmdb_key(db, user_id)
+    semaphore = asyncio.Semaphore(5)
+    details = await _movie_light_details(unique_ids, api_key, semaphore) if check_tmdb_key(api_key) else {}
+    movies = {movie_id: details.get(movie_id) or local.get(movie_id) for movie_id in unique_ids}
+    collection_ids = {
+        collection["id"]
+        for movie in movies.values() if movie
+        if isinstance((collection := movie.get("belongs_to_collection")), dict) and collection.get("id")
+    }
+
+    async def fetch_collection(collection_id: int) -> tuple[int, dict]:
+        async with semaphore:
+            try:
+                return collection_id, await tmdb.get_collection(collection_id, api_key=api_key)
+            except (httpx.HTTPError, tmdb.TMDBUnavailable):
+                logger.exception("Could not retrieve movie collection %s", collection_id)
+                return collection_id, {}
+
+    collections = dict(await asyncio.gather(*(fetch_collection(collection_id) for collection_id in collection_ids)))
+    undated_ids = {
+        part["id"]
+        for collection in collections.values()
+        for part in collection.get("parts", [])
+        if part.get("id") and not part.get("release_date") and part["id"] not in details
+    }
+    details.update(await _movie_light_details(undated_ids, api_key, semaphore))
+
+    def compact(movie_id: int, data: dict) -> dict:
+        return {
+            "tmdb_id": movie_id,
+            "title": data.get("title") or "",
+            "release_date": data.get("release_date"),
+            "status": data.get("status"),
+        }
+
+    result = {}
+    for movie_id, movie in movies.items():
+        if not movie:
+            continue
+        collection = movie.get("belongs_to_collection") or {}
+        parts = collections.get(collection.get("id"), {}).get("parts", [])
+        if not parts:
+            parts = (movie.get("local_data", {}).get("collection") or {}).get("parts", [])
+        result[movie_id] = {
+            "current": compact(movie_id, movie),
+            "parts": [
+                compact(part_id, {
+                    **part,
+                    "release_date": part.get("release_date") or details.get(part_id, {}).get("release_date"),
+                    "status": details.get(part_id, {}).get("status") or part.get("status"),
+                })
+                for part in parts
+                if (part_id := part.get("id") or part.get("tmdb_id"))
+            ],
+        }
+    return result
+
+
 async def _apply_search_translations(db: AsyncSession, user_id: int, items: list[dict], lang: str | None) -> None:
     """Overlay the user's stored metadata-language translations onto library
     rows in search results, so a French profile doesn't see English titles (#417)."""
@@ -6047,6 +6202,11 @@ async def get_media_details(
 
         collection = None
         if coll_data:
+            undated_ids = {
+                p["id"] for p in coll_data.get("parts", [])
+                if p.get("id") and p["id"] != tmdb_id and not p.get("release_date")
+            }
+            part_details = await _movie_light_details(undated_ids, tmdb_key, asyncio.Semaphore(5))
             collection = {
                 "id": coll_data.get("id"),
                 "name": coll_data.get("name"),
@@ -6060,7 +6220,8 @@ async def get_media_details(
                         "title": p.get("title"),
                         "type": MediaType.movie,
                         "poster_path": tmdb.poster_url(p.get("poster_path")),
-                        "release_date": p.get("release_date"),
+                        "release_date": p.get("release_date") or part_details.get(p.get("id"), {}).get("release_date"),
+                        "status": data.get("status") if p.get("id") == tmdb_id else part_details.get(p.get("id"), {}).get("status"),
                         "overview": p.get("overview"),
                         "adult": p.get("adult", False),
                     }

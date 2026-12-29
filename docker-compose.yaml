@@ -26,6 +26,8 @@ services:
         condition: service_healthy
     ports:
       - "7330:7330"
+    env_file:
+      - .env
     environment:
       # ── Database ────────────────────────────────────────────────────────────
       DATABASE_URL: postgresql+asyncpg://scrob:changeme@scrob-db:5432/scrob
@@ -59,7 +61,7 @@ services:
       DIGEST_HOUR_UTC: ${DIGEST_HOUR_UTC:-17}
       DIGEST_MINUTE_UTC: ${DIGEST_MINUTE_UTC:-0}
       REQUIRE_EMAIL_VALIDATION: ${REQUIRE_EMAIL_VALIDATION:-false}
-
+      env_file: .env
       # ── Nuvio (optional) ───────────────────────────────────────────────────
       # Set this to the anon/public key when using a self-hosted Nuvio backend.
       # NUVIO_APP_ANON_KEY: ""
