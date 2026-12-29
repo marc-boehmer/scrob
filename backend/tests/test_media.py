@@ -519,6 +519,58 @@ class SearchMetadataLanguageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["results"][0]["title"], "Surveillant (stocke)")
 
 
+class SearchExactTitleRankingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_show_title_ranks_above_more_popular_partial_match(self):
+        db = SimpleNamespace(execute=AsyncMock(return_value=_Rows([])))
+        shows = AsyncMock(return_value={
+            "results": [
+                {"id": 1, "name": "Twin Peaks", "popularity": 100},
+                {"id": 2, "name": "The Twin", "popularity": 1},
+            ],
+            "total_pages": 1,
+            "total_results": 2,
+        })
+        with (
+            patch.object(media_router, "get_user_metadata_language", AsyncMock(return_value=None)),
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.tmdb, "search_shows", shows),
+        ):
+            result = await media_router.search_media(
+                q="THE TWIN", type="series", year=None, page=1, in_library=False,
+                db=db, current_user=SimpleNamespace(id=1),
+            )
+
+        self.assertEqual([item["title"] for item in result["results"]], ["The Twin", "Twin Peaks"])
+
+    async def test_adjacent_letter_typo_finds_exact_show_title(self):
+        db = SimpleNamespace(execute=AsyncMock(return_value=_Rows([])))
+
+        async def search_shows(query, **_kwargs):
+            if query == "one piece":
+                return {
+                    "results": [{"id": 42, "name": "One Piece", "popularity": 10}],
+                    "total_pages": 1,
+                    "total_results": 1,
+                }
+            return {"results": [], "total_pages": 1, "total_results": 0}
+
+        with (
+            patch.object(media_router, "get_user_metadata_language", AsyncMock(return_value=None)),
+            patch.object(media_router, "get_user_tmdb_key", AsyncMock(return_value="key")),
+            patch.object(media_router, "check_tmdb_key", return_value=True),
+            patch.object(media_router, "enrich_with_state", AsyncMock()),
+            patch.object(media_router.tmdb, "search_shows", AsyncMock(side_effect=search_shows)),
+        ):
+            result = await media_router.search_media(
+                q="one peice", type="series", year=None, page=1, in_library=False,
+                db=db, current_user=SimpleNamespace(id=1),
+            )
+
+        self.assertEqual([item["title"] for item in result["results"]], ["One Piece"])
+
+
 class PersonalizedRecommendationsTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.preferences = AsyncMock(return_value={})

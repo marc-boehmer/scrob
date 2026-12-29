@@ -1348,6 +1348,43 @@ async def _apply_search_translations(db: AsyncSession, user_id: int, items: list
         apply_media_translations(items, await get_media_translations(db, media_ids, lang))
 
 
+def _normalize_search_title(value: object) -> str:
+    return " ".join(re.findall(r"\w+", str(value or "").casefold()))
+
+
+def _matches_exact_search_title(query: str, item: dict) -> bool:
+    normalized_query = _normalize_search_title(query)
+    if not normalized_query:
+        return False
+    return any(
+        normalized_query == _normalize_search_title(item.get(key))
+        for key in ("title", "name", "original_title", "original_name")
+    )
+
+
+def _adjacent_transposition_queries(query: str, limit: int = 4) -> list[str]:
+    words = query.split()
+    candidates = []
+    for word_index, word in enumerate(words):
+        if len(word) < 4:
+            continue
+        for index in range(len(word) - 1):
+            if word[index] == word[index + 1]:
+                continue
+            transposed = list(word)
+            transposed[index], transposed[index + 1] = transposed[index + 1], transposed[index]
+            candidate_words = words.copy()
+            candidate_words[word_index] = "".join(transposed)
+            candidates.append(" ".join(candidate_words))
+            if len(candidates) >= limit:
+                return candidates
+    return candidates
+
+
+def _rank_exact_title_matches(query: str, items: list[dict]) -> None:
+    items.sort(key=lambda item: not _matches_exact_search_title(query, item))
+
+
 @router.get("/search")
 async def search_media(
     q: str = Query(..., min_length=2),
@@ -1529,6 +1566,7 @@ async def search_media(
         result = await db.execute(db_query)
         items = result.scalars().all()
         formatted = [format_media(m) for m in items]
+        _rank_exact_title_matches(q, formatted)
         for item in formatted:
             item["in_library"] = True
         await _apply_search_translations(db, effective_user_id, formatted, lang)
@@ -1556,6 +1594,7 @@ async def search_media(
         items_result = await db.execute(lib_q)
         items = items_result.scalars().all()
         formatted = [format_media(m) for m in items]
+        _rank_exact_title_matches(q, formatted)
         for item in formatted:
             item["in_library"] = True
         await _apply_search_translations(db, effective_user_id, formatted, lang)
@@ -1583,6 +1622,7 @@ async def search_media(
         result = await db.execute(db_query)
         items = result.scalars().all()
         formatted = [format_media(m) for m in items]
+        _rank_exact_title_matches(q, formatted)
         for item in formatted:
             item["in_library"] = True
         await _apply_search_translations(db, effective_user_id, formatted, lang)
@@ -1590,6 +1630,7 @@ async def search_media(
 
     # 1. Search TMDB (primary source for ordering)
     raw_results = []
+    show_results = []
     total_pages = 1
     total_results = 0
     try:
@@ -1602,7 +1643,8 @@ async def search_media(
             total_results = data.get("total_results", 0)
         elif type == MediaType.series:
             data = await tmdb.search_shows(q, page=page, year=year, api_key=tmdb_key, language=lang)
-            raw_results = data.get("results", [])
+            show_results = data.get("results", [])
+            raw_results = show_results
             for res in raw_results:
                 res["media_type"] = "tv"
             total_pages = data.get("total_pages", 1)
@@ -1641,6 +1683,43 @@ async def search_media(
             )
     except Exception as e:
         print(f"TMDB search error: {e}")
+
+    # TMDB may return nothing for a simple adjacent-letter typo. Try a small,
+    # bounded set of transpositions and keep only exact corrected-title matches.
+    if type != MediaType.movie and page == 1 and not show_results:
+        typo_queries = _adjacent_transposition_queries(q)
+        if typo_queries:
+            semaphore = asyncio.Semaphore(3)
+
+            async def search_typo_variant(query: str):
+                async with semaphore:
+                    try:
+                        return query, await tmdb.search_shows(
+                            query, page=1, year=year, api_key=tmdb_key, language=lang
+                        )
+                    except Exception as e:
+                        logger.warning("TMDB typo search failed for %r: %s", query, e)
+                        return query, None
+
+            responses = await asyncio.gather(*(search_typo_variant(query) for query in typo_queries))
+            recovered_shows = []
+            seen_recovered_ids = set()
+            for corrected_query, data in responses:
+                if data is None:
+                    continue
+                for show in data.get("results", []):
+                    show_id = show.get("id")
+                    if (
+                        show_id
+                        and show_id not in seen_recovered_ids
+                        and _matches_exact_search_title(corrected_query, show)
+                    ):
+                        show["media_type"] = "tv"
+                        recovered_shows.append(show)
+                        seen_recovered_ids.add(show_id)
+            if recovered_shows:
+                raw_results = recovered_shows + raw_results
+                total_results += len(recovered_shows)
 
     # 2. Check which TMDB results are in the local library.
     # Must filter by media_type: TMDB movie/show IDs are in separate namespaces but the
@@ -1742,6 +1821,7 @@ async def search_media(
             item["in_library"] = True
             enriched.append(item)
 
+    _rank_exact_title_matches(q, enriched)
     await enrich_with_state(db, effective_user_id, enriched)
     await _apply_search_translations(db, effective_user_id, enriched, lang)
     return {
