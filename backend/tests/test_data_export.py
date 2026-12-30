@@ -41,7 +41,7 @@ class _FakeSession:
 
 
 def _movie_media(id=1, tmdb_id=100, title="A Movie", release_date="2020-05-01"):
-    return SimpleNamespace(id=id, tmdb_id=tmdb_id, title=title, release_date=release_date, media_type=MediaType.movie, season_number=None, episode_number=None, show_id=None)
+    return SimpleNamespace(id=id, tmdb_id=tmdb_id, tvdb_id=None, title=title, release_date=release_date, media_type=MediaType.movie, season_number=None, episode_number=None, show_id=None)
 
 
 def _episode_media(id=2, tmdb_id=200, title="Pilot", show_id=9, season_number=1, episode_number=1):
@@ -146,17 +146,14 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
 
 class ListsTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_watchlist_is_separated_from_custom_lists(self) -> None:
-        watchlist = SimpleNamespace(id=1, name="Watchlist", trakt_slug=None, mdblist_slug=None, is_watchlist=True,
-                                     description=None, privacy_level=PrivacyLevel.private,
-                                     created_at=datetime(2026, 1, 1), updated_at=datetime(2026, 1, 1))
         custom = SimpleNamespace(id=2, name="My Faves", trakt_slug=None, mdblist_slug=None, is_watchlist=False,
                                   description="desc", privacy_level=PrivacyLevel.public,
                                   created_at=datetime(2026, 1, 1), updated_at=datetime(2026, 1, 1))
-        item1 = SimpleNamespace(id=11, added_at=datetime(2026, 1, 1), notes=None)
+        item1 = SimpleNamespace(id=11, added_at=datetime(2026, 1, 1), note=None, season_number=None)
         item2 = SimpleNamespace(id=12, added_at=datetime(2026, 1, 2), notes="great")
 
         db = _FakeSession([
-            [watchlist, custom],       # select(ListModel)
+            [custom],                  # select(ListModel)
             [(item1, _movie_media())],  # items for watchlist
             [(item2, _movie_media(id=5, tmdb_id=101))],  # items for custom list
         ])

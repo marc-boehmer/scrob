@@ -126,12 +126,13 @@ def is_ghost_candidate(media: Media) -> bool:
 
 async def unreferenced_media_ids(db: AsyncSession, media_ids) -> set[int]:
     """Subset of ``media_ids`` that no user references anywhere (watch events,
-    collection, ratings, list items, playback progress/sessions, rewatch
+    collection, ratings, list and watchlist items, playback progress/sessions, rewatch
     progress) - safe to delete without losing any user data (#581)."""
     from models.events import WatchEvent
     from models.collection import Collection
     from models.ratings import Rating
     from models.lists import ListItem
+    from models.watchlist import WatchlistItem
     from models.playback_progress import PlaybackProgress
     from models.playback_session import PlaybackSession
     from models.rewatch import RewatchProgress
@@ -139,7 +140,7 @@ async def unreferenced_media_ids(db: AsyncSession, media_ids) -> set[int]:
     remaining = set(media_ids)
     if not remaining:
         return remaining
-    for model in (WatchEvent, Collection, Rating, ListItem, PlaybackProgress,
+    for model in (WatchEvent, Collection, Rating, ListItem, WatchlistItem, PlaybackProgress,
                   PlaybackSession, RewatchProgress):
         if not remaining:
             break

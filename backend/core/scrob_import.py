@@ -19,7 +19,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-from models.base import CollectionSource, PrivacyLevel
+from models.base import CollectionSource, MediaType, PrivacyLevel
 from models.collection import Collection, CollectionFile
 from models.comments import Comment
 from models.connections import MediaServerConnection
@@ -29,7 +29,8 @@ from models.media import Media
 from models.ratings import Rating, RatingChanges
 from models.scrobble_connection import ScrobbleConnection
 from models.show import Show
-from core.native_watchlist import get_or_create_watchlist
+from core.identity import find_media, find_show
+from models.watchlist import WatchlistItem
 from core.rewatch import record_rewatch_progress
 from core.watch_dedup import get_dedup_window_minutes, is_duplicate_watch_time, load_existing_watch_times
 from models.sync import SyncJob
@@ -535,20 +536,90 @@ async def apply_scrob_import(
                     return await _get_or_create_series_media(db, tmdb_id, entry.get("show", {}).get("title", ""), api_key)
             return None
 
-        watchlist = await get_or_create_watchlist(db, user_id) if data.watchlist else None
+        async def _resolve_watchlist_media(entry: dict) -> Media | None:
+            kind = entry.get("type")
+            if kind == "movie":
+                ref = entry.get("movie") or {}
+                ids = ref.get("ids") or {}
+                found = await find_media(db, MediaType.movie, tmdb_id=ids.get("tmdb"), tvdb_id=ids.get("tvdb"))
+                if found:
+                    return found
+                if ids.get("tmdb"):
+                    return await _get_or_create_movie_media(db, ids["tmdb"], ref.get("title") or "", api_key)
+                if ids.get("tvdb"):
+                    media = Media(media_type=MediaType.movie, tvdb_id=ids["tvdb"], title=ref.get("title") or "")
+                    db.add(media)
+                    await db.flush()
+                    return media
+                return None
+            if kind not in ("show", "season", "episode"):
+                return None
+            ref = entry.get("show") or {}
+            ids = ref.get("ids") or {}
+            tmdb_id, tvdb_id = ids.get("tmdb"), ids.get("tvdb")
+            if not tmdb_id and not tvdb_id:
+                return None
+            if kind != "episode":
+                found = await find_media(db, MediaType.series, tmdb_id=tmdb_id, tvdb_id=tvdb_id)
+                if found:
+                    return found
+                if tmdb_id:
+                    return await _get_or_create_series_media(db, tmdb_id, ref.get("title") or "", api_key)
+                media = Media(media_type=MediaType.series, tvdb_id=tvdb_id, title=ref.get("title") or "")
+                db.add(media)
+                await db.flush()
+                return media
+            episode = entry.get("episode") or {}
+            episode_ids = episode.get("ids") or {}
+            found = await find_media(
+                db, MediaType.episode, tmdb_id=episode_ids.get("tmdb"), tvdb_id=episode_ids.get("tvdb"),
+            )
+            if found:
+                return found
+            season, number = episode.get("season"), episode.get("number")
+            if season is None or number is None:
+                return None
+            show = await find_show(db, tmdb_id=tmdb_id, tvdb_id=tvdb_id)
+            if show is None and tmdb_id:
+                show = await _get_or_create_show(db, tmdb_id, ref.get("title") or "", api_key)
+            if show is None:
+                show = Show(tmdb_id=tmdb_id, tvdb_id=tvdb_id, title=ref.get("title") or "", canonical_source="tvdb")
+                db.add(show)
+                await db.flush()
+            found = (await db.execute(select(Media).where(
+                Media.media_type == MediaType.episode, Media.show_id == show.id,
+                Media.season_number == season, Media.episode_number == number,
+            ))).scalars().first()
+            if found:
+                return found
+            if tmdb_id:
+                return await _get_or_create_episode_media(db, show.id, tmdb_id, season, number, api_key, season_cache)
+            media = Media(media_type=MediaType.episode, show_id=show.id, tvdb_id=episode_ids.get("tvdb"),
+                          title=episode.get("title") or "", season_number=season, episode_number=number)
+            db.add(media)
+            await db.flush()
+            return media
 
-        if watchlist:
-            wl_items_result = await db.execute(select(ListItem.media_id).where(ListItem.list_id == watchlist.id))
-            wl_existing_ids = {r[0] for r in wl_items_result}
+        if data.watchlist:
             for entry in data.watchlist:
                 try:
-                    media = await _resolve_list_item_media(entry)
-                    if media and media.id not in wl_existing_ids:
-                        db.add(ListItem(list_id=watchlist.id, media_id=media.id))
-                        wl_existing_ids.add(media.id)
-                        stats["list_items"] += 1
-                    else:
-                        stats["skipped"] += 1
+                    async with db.begin_nested():
+                        media = await _resolve_watchlist_media(entry)
+                        season = (entry.get("season") or {}).get("number") if entry.get("type") == "season" else None
+                        existing = None if media is None else (await db.execute(select(WatchlistItem.id).where(
+                            WatchlistItem.user_id == user_id, WatchlistItem.media_id == media.id,
+                            WatchlistItem.season_number == season,
+                        ))).scalar_one_or_none()
+                        if media and existing is None:
+                            db.add(WatchlistItem(
+                                user_id=user_id, media_id=media.id, season_number=season,
+                                sort_order=int(entry.get("rank") or 0), note=entry.get("notes"),
+                                added_at=_parse_iso(entry.get("listed_at")) or utcnow(),
+                            ))
+                            await db.flush()
+                            stats["list_items"] += 1
+                        else:
+                            stats["skipped"] += 1
                 except Exception:
                     logger.exception("Error importing watchlist item")
                     stats["errors"] += 1

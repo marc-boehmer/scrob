@@ -44,6 +44,8 @@
   "nav_watchlist": "Watchlist",
   "watchlist_add": "Zur Watchlist hinzufügen",
   "watchlist_remove": "Von der Watchlist entfernen",
+  "watchlist_move_up": "Nach oben",
+  "watchlist_move_down": "Nach unten",
   "nav_history": "Verlauf",
   "nav_search_placeholder": "Filme und Serien suchen...",
   "nav_toggle_theme": "Design wechseln",

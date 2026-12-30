@@ -29,6 +29,7 @@ from models.comments import Comment
 from models.episode_order import EpisodeOrderMapping, UserShowEpisodeOrder
 from models.events import WatchEvent
 from models.lists import ListItem
+from models.watchlist import WatchlistItem
 from models.media import Media
 from models.playback_progress import PlaybackProgress
 from models.ratings import Rating
@@ -850,6 +851,7 @@ class MergeEpisodeMediaTests(unittest.IsolatedAsyncioTestCase):
             _ExistingResult([]),  # PlaybackProgress divergent
             _ExistingResult([]),  # Rating divergent
             _ExistingResult([]),  # ListItem divergent
+            _ExistingResult([]),  # WatchlistItem divergent
             _ExistingResult([]),  # Collection divergent
             None,  # update(Comment)
         ])
@@ -865,7 +867,7 @@ class MergeEpisodeMediaTests(unittest.IsolatedAsyncioTestCase):
             _ExistingResult([moves, clashes]),
             _ScalarOneResult(None),  # no canonical row for rewatch_id=1 - moves
             _ScalarOneResult(RewatchProgress(id=99, rewatch_id=2, media_id=self.canonical.id)),  # clash
-            _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]),
+            _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]),
             None,
         ])
         await _merge_episode_media(db, self.canonical, self.divergent)
@@ -881,7 +883,7 @@ class MergeEpisodeMediaTests(unittest.IsolatedAsyncioTestCase):
             _ExistingResult([moves, clashes]),
             _ScalarOneResult(None),  # user 1 has no canonical progress - moves
             _ScalarOneResult(PlaybackProgress(id=99, user_id=2, media_id=self.canonical.id)),  # clash
-            _ExistingResult([]), _ExistingResult([]), _ExistingResult([]),
+            _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]),
             None,
         ])
         await _merge_episode_media(db, self.canonical, self.divergent)
@@ -897,7 +899,7 @@ class MergeEpisodeMediaTests(unittest.IsolatedAsyncioTestCase):
             _ExistingResult([moves, clashes]),
             _ScalarOneResult(None),  # user 1 has no canonical rating - moves
             _ScalarOneResult(Rating(id=99, user_id=2, media_id=self.canonical.id, rating=9.0)),  # clash
-            _ExistingResult([]), _ExistingResult([]),
+            _ExistingResult([]), _ExistingResult([]), _ExistingResult([]),
             None,
         ])
         await _merge_episode_media(db, self.canonical, self.divergent)
@@ -913,7 +915,7 @@ class MergeEpisodeMediaTests(unittest.IsolatedAsyncioTestCase):
             _ExistingResult([moves, clashes]),
             _ScalarOneResult(None),  # list 1 has no canonical item - moves
             _ScalarOneResult(ListItem(id=99, list_id=2, media_id=self.canonical.id)),  # clash
-            _ExistingResult([]),
+            _ExistingResult([]), _ExistingResult([]),
             None,
         ])
         await _merge_episode_media(db, self.canonical, self.divergent)
@@ -925,10 +927,26 @@ class MergeEpisodeMediaTests(unittest.IsolatedAsyncioTestCase):
         clashes = Collection(id=11, user_id=2, media_id=self.divergent.id)
         db = self._db([
             None,
-            _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]),
+            _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]),
             _ExistingResult([moves, clashes]),
             _ScalarOneResult(None),  # user 1 has no canonical collection entry - moves
             _ScalarOneResult(Collection(id=99, user_id=2, media_id=self.canonical.id)),  # clash
+            None,
+        ])
+        await _merge_episode_media(db, self.canonical, self.divergent)
+        self.assertEqual(moves.media_id, self.canonical.id)
+        db.delete.assert_any_call(clashes)
+
+    async def test_watchlist_items_move_or_dedupe_per_user(self) -> None:
+        moves = WatchlistItem(id=10, user_id=1, media_id=self.divergent.id)
+        clashes = WatchlistItem(id=11, user_id=2, media_id=self.divergent.id)
+        db = self._db([
+            None,
+            _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]),
+            _ExistingResult([moves, clashes]),
+            _ScalarOneResult(None),
+            _ScalarOneResult(WatchlistItem(id=99, user_id=2, media_id=self.canonical.id)),
+            _ExistingResult([]),
             None,
         ])
         await _merge_episode_media(db, self.canonical, self.divergent)
@@ -974,7 +992,7 @@ class ReconcileDivergentEpisodeMediaTests(unittest.IsolatedAsyncioTestCase):
             _ScalarOneResult(canonical),
             _ScalarOneResult(divergent),
             None,  # update(WatchEvent)
-            _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]),
+            _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]),
             None,  # update(Comment)
         ]
         stats = await reconcile_divergent_episode_media(db, self._show())
@@ -995,7 +1013,7 @@ class ReconcileDivergentEpisodeMediaTests(unittest.IsolatedAsyncioTestCase):
             _ScalarOneResult(canonical),
             _ScalarOneResult(divergent),
             None,  # update(WatchEvent)
-            _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]),
+            _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]), _ExistingResult([]),
             None,  # update(Comment)
         ]
         stats = await reconcile_divergent_episode_media(db, self._show())

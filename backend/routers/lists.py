@@ -26,7 +26,6 @@ from models.global_settings import GlobalSettings
 from routers.media import enrich_with_state, require_anon_nav_allowed
 from core.enrichment import is_unmapped_tvdb_episode, create_media_safely, get_or_create_tvdb_series_media
 from core.identity import find_media, find_show
-from core.native_watchlist import get_or_create_watchlist, reset_watchlist_baselines
 from core.translations import (
     apply_media_translations,
     get_media_translations,
@@ -221,35 +220,14 @@ async def get_lists(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    # The watchlist always shows, even before any service has synced into it.
-    await get_or_create_watchlist(db, current_user.id)
-    await db.commit()
     result = await db.execute(
         select(ListModel)
         .options(selectinload(ListModel.items).selectinload(ListItem.media).selectinload(Media.show))
-        .where(ListModel.user_id == current_user.id)
-        .order_by(ListModel.is_watchlist.desc(), ListModel.updated_at.desc())
+        .where(ListModel.user_id == current_user.id, ListModel.is_watchlist.is_(False))
+        .order_by(ListModel.updated_at.desc())
     )
     lists = result.scalars().all()
     return {"lists": [_format_list(lst) for lst in lists]}
-
-
-@router.get("/watchlist")
-async def get_watchlist(
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """The user's native watchlist, created on first use. Its id works with
-    every /lists/{list_id} endpoint; adds and removals there are pushed to
-    each service with watchlist push enabled."""
-    watchlist = await get_or_create_watchlist(db, current_user.id)
-    await db.commit()
-    result = await db.execute(
-        select(ListModel)
-        .options(selectinload(ListModel.items).selectinload(ListItem.media).selectinload(Media.show))
-        .where(ListModel.id == watchlist.id)
-    )
-    return _format_list(result.scalar_one())
 
 
 @router.post("", status_code=201)
@@ -1096,10 +1074,6 @@ async def clear_all_lists(
 ):
     # ListItem rows cascade via the FK's ondelete=CASCADE - no separate delete needed.
     await db.execute(delete(ListModel).where(ListModel.user_id == current_user.id))
-    # The watchlist goes too. Its sync baselines must not outlive it, or the
-    # next reconcile would read every synced title as removed in Scrob and
-    # remove it from the services as well.
-    await reset_watchlist_baselines(db, current_user.id)
     await db.commit()
     return {"status": "ok"}
 

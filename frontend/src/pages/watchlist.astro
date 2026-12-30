@@ -8,18 +8,16 @@ export const prerender = false;
 const { token } = Astro.locals;
 Astro.response.headers.set("Cache-Control", "no-store");
 
-let movies: MediaItem[] = [];
-let shows: MediaItem[] = [];
+let items: { id: number; media: MediaItem }[] = [];
 let failed = false;
 try {
   const data = await api.watchlist.list(token);
-  movies = data.movies.map((item) => ({ ...item, library: null, in_lists: [] }));
-  shows = data.shows.map((item) => ({ ...item, library: null, in_lists: [] }));
+  items = data.items;
 } catch {
   failed = true;
 }
 
-const total = movies.length + shows.length;
+const total = items.length;
 ---
 
 <Base title={m.nav_watchlist()}>
@@ -49,21 +47,67 @@ const total = movies.length + shows.length;
     </div>
   )}
 
-  {shows.length > 0 && (
+  {items.length > 0 && (
     <section class="mb-12">
-      <h2 class="section-headline mb-4">{m.common_shows()}</h2>
-      <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-6">
-        {shows.map((item) => <MediaCard item={item} showWatchlistAction={false} isWatchlistItem />)}
-      </div>
-    </section>
-  )}
-
-  {movies.length > 0 && (
-    <section class="mb-12">
-      <h2 class="section-headline mb-4">{m.common_movies()}</h2>
-      <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-6">
-        {movies.map((item) => <MediaCard item={item} showWatchlistAction={false} isWatchlistItem />)}
+      <p id="watchlist-action-error" class="hidden text-red-400 mb-4" role="alert">{m.common_please_try_again()}</p>
+      <div id="watchlist-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-6">
+        {items.map((entry) => (
+          <div data-watchlist-item={entry.id}>
+            <MediaCard item={entry.media} showWatchlistAction={false} isWatchlistItem />
+            <div class="flex gap-2 mt-2">
+              <button type="button" data-watchlist-up title={m.watchlist_move_up()} aria-label={m.watchlist_move_up()} class="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700">↑</button>
+              <button type="button" data-watchlist-down title={m.watchlist_move_down()} aria-label={m.watchlist_move_down()} class="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700">↓</button>
+              <button type="button" data-watchlist-remove title={m.watchlist_remove()} aria-label={m.watchlist_remove()} class="ml-auto px-3 py-1 rounded bg-zinc-800 hover:bg-red-900">✕</button>
+            </div>
+          </div>
+        ))}
       </div>
     </section>
   )}
 </Base>
+
+<script define:vars={{ token }}>
+  const grid = document.getElementById('watchlist-grid');
+  const error = document.getElementById('watchlist-action-error');
+  let busy = false;
+  grid?.addEventListener('click', async (event) => {
+    const button = event.target.closest('button');
+    const item = button?.closest('[data-watchlist-item]');
+    if (!button || !item || busy) return;
+    const remove = button.hasAttribute('data-watchlist-remove');
+    const up = button.hasAttribute('data-watchlist-up');
+    const down = button.hasAttribute('data-watchlist-down');
+    if (!remove && !up && !down) return;
+    const neighbour = up ? item.previousElementSibling : item.nextElementSibling;
+    if (!remove && !neighbour) return;
+    busy = true;
+    error?.classList.add('hidden');
+    try {
+      let response;
+      if (remove) {
+        response = await fetch(`/api/proxy/watchlist/items/${item.dataset.watchlistItem}`, {
+          method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
+        });
+        if (response.ok) item.remove();
+      } else {
+        const order = Array.from(grid.children);
+        const index = order.indexOf(item);
+        const other = order.indexOf(neighbour);
+        [order[index], order[other]] = [order[other], order[index]];
+        response = await fetch('/api/proxy/watchlist/order', {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ item_ids: order.map((el) => Number(el.dataset.watchlistItem)) }),
+        });
+        if (response.ok) order.forEach((el) => grid.append(el));
+      }
+      if (!response.ok) throw new Error('Watchlist update failed');
+      if (remove && !grid.children.length) window.location.reload();
+    } catch (e) {
+      console.error(e);
+      error?.classList.remove('hidden');
+    } finally {
+      busy = false;
+    }
+  });
+</script>

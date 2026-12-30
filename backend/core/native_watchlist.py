@@ -1,6 +1,6 @@
 """Scrob's own watchlist, and the reconcile every service runs against it.
 
-Each user has exactly one native watchlist (List.is_watchlist). Plex, Trakt,
+Each user has exactly one native watchlist (WatchlistItem). Plex, Trakt,
 MDBList and Simkl all sync their watchlist with it, each against its own
 baseline (core/watchlist_reconcile.py), instead of filling a managed list of
 their own. That makes Scrob the hub: a title added on Plex lands here and
@@ -16,8 +16,7 @@ import logging
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Iterable, Mapping, Optional
 
-from sqlalchemy import delete, func, literal_column, null, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.watchlist_reconcile import (
@@ -27,12 +26,10 @@ from core.watchlist_reconcile import (
     plan_watchlist_reconcile,
 )
 from models.base import MediaType
-from models.lists import List as ListModel, ListItem
 from models.media import Media
+from models.watchlist import WatchlistItem
 
 logger = logging.getLogger(__name__)
-
-WATCHLIST_NAME = "Watchlist"
 
 # Markers of the per-service managed lists that came before the native
 # watchlist. The migration folds them into it; nothing creates them any more.
@@ -70,57 +67,12 @@ def split_key(key: str) -> tuple[str, int]:
     return kind, int(raw_id)
 
 
-async def get_watchlist(db: AsyncSession, user_id: int) -> Optional[ListModel]:
-    result = await db.execute(
-        select(ListModel).where(ListModel.user_id == user_id, ListModel.is_watchlist.is_(True))
-    )
-    return result.scalar_one_or_none()
-
-
-async def get_or_create_watchlist(db: AsyncSession, user_id: int) -> ListModel:
-    watchlist = await get_watchlist(db, user_id)
-    if watchlist:
-        return watchlist
-    try:
-        async with db.begin_nested():
-            watchlist = ListModel(user_id=user_id, name=WATCHLIST_NAME, is_watchlist=True)
-            db.add(watchlist)
-            await db.flush()
-        return watchlist
-    except IntegrityError:
-        # A concurrent request created it first (uq_lists_user_watchlist).
-        watchlist = await get_watchlist(db, user_id)
-        if watchlist is None:
-            raise
-        return watchlist
-
-
-async def reset_watchlist_baselines(db: AsyncSession, user_id: int) -> None:
-    """Forget every service's watchlist baseline, so the next reconcile of
-    each is a purely additive first sync again."""
-    from models.connections import MediaServerConnection
-    from models.users import UserSettings
-
-    await db.execute(
-        update(UserSettings).where(UserSettings.user_id == user_id).values(
-            trakt_watchlist_synced_keys=null(),
-            mdblist_watchlist_synced_keys=null(),
-            simkl_watchlist_synced_keys=null(),
-        )
-    )
-    await db.execute(
-        update(MediaServerConnection).where(MediaServerConnection.user_id == user_id).values(
-            plex_watchlist_synced_keys=null(),
-        )
-    )
-
-
-async def load_watchlist_keys(db: AsyncSession, list_id: int) -> dict[str, tuple[int, str]]:
+async def load_watchlist_keys(db: AsyncSession, user_id: int) -> dict[str, tuple[int, str]]:
     """Typed key -> (media_id, title) for the list's whole movies and shows."""
     rows = await db.execute(
         select(Media.id, Media.media_type, Media.tmdb_id, Media.title)
-        .join(ListItem, ListItem.media_id == Media.id)
-        .where(ListItem.list_id == list_id, ListItem.season_number.is_(None))
+        .join(WatchlistItem, WatchlistItem.media_id == Media.id)
+        .where(WatchlistItem.user_id == user_id, WatchlistItem.season_number.is_(None))
     )
     keys: dict[str, tuple[int, str]] = {}
     for media_id, media_type, tmdb_id, title in rows:
@@ -130,18 +82,14 @@ async def load_watchlist_keys(db: AsyncSession, list_id: int) -> dict[str, tuple
     return keys
 
 
-async def add_media_to_watchlist(db: AsyncSession, list_id: int, media_id: int) -> None:
-    """Idempotent against a concurrent add from the lists UI or another
-    service's reconcile. See the Plex reconcile in routers/sync.py for why
-    the -1 is a literal and the conflict target an expression list."""
+async def add_media_to_watchlist(db: AsyncSession, user_id: int, media_id: int) -> None:
+    """Idempotently add a whole title during a service reconcile."""
     if db.get_bind().dialect.name == "postgresql":
         from sqlalchemy.dialects.postgresql import insert
-        stmt = insert(ListItem).values(list_id=list_id, media_id=media_id).on_conflict_do_nothing(
-            index_elements=[ListItem.list_id, ListItem.media_id, func.coalesce(ListItem.season_number, literal_column("-1"))]
-        )
+        stmt = insert(WatchlistItem).values(user_id=user_id, media_id=media_id).on_conflict_do_nothing()
     else:
         from sqlalchemy.dialects.sqlite import insert
-        stmt = insert(ListItem).values(list_id=list_id, media_id=media_id).on_conflict_do_nothing()
+        stmt = insert(WatchlistItem).values(user_id=user_id, media_id=media_id).on_conflict_do_nothing()
     await db.execute(stmt)
 
 
@@ -185,13 +133,7 @@ async def sync_service_watchlist(
     if not (pull_enabled or push_enabled):
         return result
 
-    watchlist = await get_watchlist(db, user_id)
-    if watchlist is None:
-        # Gone with "clear all lists". Without this reset every baseline key
-        # would read as a local deletion and wipe the service's watchlist.
-        baseline = None
-        watchlist = await get_or_create_watchlist(db, user_id)
-    local = await load_watchlist_keys(db, watchlist.id)
+    local = await load_watchlist_keys(db, user_id)
 
     plan = plan_watchlist_reconcile(
         local.keys(), remote.keys(), baseline,
@@ -216,7 +158,7 @@ async def sync_service_watchlist(
                 if media is None:
                     failed_add_local.add(key)
                     continue
-                await add_media_to_watchlist(db, watchlist.id, media.id)
+                await add_media_to_watchlist(db, user_id, media.id)
             result.added += 1
         except Exception as exc:
             logger.warning("Failed to import %s watchlist item %s: %s", service, key, exc)
@@ -226,10 +168,10 @@ async def sync_service_watchlist(
         remove_ids = [local[key][0] for key in plan.remove_local if key in local]
         if remove_ids:
             await db.execute(
-                delete(ListItem).where(
-                    ListItem.list_id == watchlist.id,
-                    ListItem.media_id.in_(remove_ids),
-                    ListItem.season_number.is_(None),
+                delete(WatchlistItem).where(
+                    WatchlistItem.user_id == user_id,
+                    WatchlistItem.media_id.in_(remove_ids),
+                    WatchlistItem.season_number.is_(None),
                 )
             )
         result.removed = len(remove_ids)

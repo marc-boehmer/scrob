@@ -775,15 +775,13 @@ class ClearAllListsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tables[0], ListModel.__tablename__)
         db.commit.assert_awaited_once()
 
-    async def test_also_resets_watchlist_baselines(self) -> None:
-        # The watchlist is gone, so its baselines must be too - or the next
-        # reconcile reads every synced title as removed in Scrob.
+    async def test_leaves_the_separate_watchlist_and_baselines_alone(self) -> None:
         db = SimpleNamespace(execute=AsyncMock(), commit=AsyncMock())
 
         await lists.clear_all_lists(db=db, current_user=SimpleNamespace(id=7))
 
         tables = [call.args[0].table.name for call in db.execute.await_args_list]
-        self.assertEqual(tables, ["lists", "user_settings", "media_server_connections"])
+        self.assertEqual(tables, ["lists"])
 
 
 class UpdateWatchlistTests(unittest.IsolatedAsyncioTestCase):

@@ -18,6 +18,7 @@ from models.collection import Collection
 from models.episode_order import EpisodeOrderMapping, UserShowEpisodeOrder
 from models.events import WatchEvent
 from models.lists import List as UserList, ListItem
+from models.watchlist import WatchlistItem
 from models.playback_progress import PlaybackProgress
 from models.playback_session import PlaybackSession
 from models.ratings import Rating
@@ -72,6 +73,7 @@ class UnreferencedMediaIdsTests(_DbCase):
             "Collection": lambda: Collection(user_id=2, media_id=18, added_at=now),
             "Rating": lambda: Rating(user_id=2, media_id=18, rating=8.0),
             "ListItem": lambda: ListItem(list_id=1, media_id=18),
+            "WatchlistItem": lambda: WatchlistItem(user_id=2, media_id=18),
             "PlaybackProgress": lambda: PlaybackProgress(user_id=2, media_id=18, progress_percent=0.5),
             "PlaybackSession": lambda: PlaybackSession(user_id=2, media_id=18, session_key="k", source="plex"),
             "RewatchProgress": lambda: RewatchProgress(rewatch_id=1, media_id=18, watch_event_id=1),

@@ -69,6 +69,7 @@ async def send_watchlist_alerts(db: AsyncSession, today: date | None = None) -> 
             | UserSettings.email_watchlist_release_dates.is_(True)
             | UserSettings.email_watchlist_streaming.is_(True),
             Media.media_type.in_([MediaType.movie, MediaType.series]),
+            WatchlistItem.season_number.is_(None),
             Media.tmdb_id.is_not(None),
         )
     )).all()

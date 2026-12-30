@@ -104,13 +104,6 @@ def _followups(kind: str, tmdb_id: int, title: str, data: dict, collection: dict
 async def _sources(db: AsyncSession) -> set[tuple[int, str, int, str]]:
     columns = (Media.tmdb_id, Media.title)
     watchlist = (await db.execute(
-        select(List.user_id, Media.media_type, *columns)
-        .join(ListItem, ListItem.list_id == List.id)
-        .join(Media, Media.id == ListItem.media_id)
-        .where(List.is_watchlist.is_(True), Media.tmdb_id.is_not(None),
-               Media.media_type.in_([MediaType.movie, MediaType.series]))
-    )).all()
-    legacy = (await db.execute(
         select(WatchlistItem.user_id, Media.media_type, *columns)
         .join(Media, Media.id == WatchlistItem.media_id)
         .where(Media.tmdb_id.is_not(None), Media.media_type.in_([MediaType.movie, MediaType.series]))
@@ -126,7 +119,7 @@ async def _sources(db: AsyncSession) -> set[tuple[int, str, int, str]]:
         .join(Show, Show.id == Media.show_id)
         .where(WatchEvent.completed.is_(True), Media.media_type == MediaType.episode, Show.tmdb_id.is_not(None))
     )).all()
-    sources = {(user, kind.value, tmdb_id, title) for user, kind, tmdb_id, title in watchlist + legacy + watched_movies}
+    sources = {(user, kind.value, tmdb_id, title) for user, kind, tmdb_id, title in watchlist + watched_movies}
     sources.update((user, "series", tmdb_id, title) for user, tmdb_id, title in watched_shows)
     return sources
 

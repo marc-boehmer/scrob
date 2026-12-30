@@ -44,6 +44,8 @@
   "nav_watchlist": "Lista de interesses",
   "watchlist_add": "Adicionar à lista de interesses",
   "watchlist_remove": "Remover da lista de interesses",
+  "watchlist_move_up": "Mover para cima",
+  "watchlist_move_down": "Mover para baixo",
   "nav_history": "Histórico",
   "nav_search_placeholder": "Pesquisar filmes e séries...",
   "nav_toggle_theme": "Alternar tema",

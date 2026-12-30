@@ -496,6 +496,7 @@ async def enrich_with_state(
             .join(WatchlistItem, WatchlistItem.media_id == Media.id)
             .where(
                 WatchlistItem.user_id == user_id,
+                WatchlistItem.season_number.is_(None),
                 Media.tmdb_id.in_(all_tmdb_ids),
                 Media.media_type.in_([MediaType.movie, MediaType.series]),
             )

@@ -5,7 +5,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, HTTPException, BackgroundTasks
 from pydantic import BaseModel, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy import text, select, update, delete, func, cast, bindparam, DateTime, literal_column
+from sqlalchemy import text, select, update, delete, func, cast, bindparam, DateTime
 from sqlalchemy.orm import selectinload
 from sqlalchemy.dialects.postgresql import insert, JSONB
 
@@ -45,7 +45,7 @@ from core.rewatch import record_rewatch_progress, get_active_rewatches_for_shows
 from core.push_state import MISS, RATING, WATCHED, PushState, plan_push, season_miss_key, season_rating_key
 from core.plex_progress import ProgressPushResult, push_progress_to_plex
 from core.watch_dedup import get_dedup_window_minutes, find_duplicate_watch_event, is_duplicate_watch_time
-from core.native_watchlist import get_or_create_watchlist, get_watchlist, load_watchlist_keys, watchlist_lock
+from core.native_watchlist import add_media_to_watchlist, load_watchlist_keys, watchlist_lock
 from core.watchlist_reconcile import compute_new_baseline, compute_pull_only_baseline, media_key, plan_watchlist_reconcile
 from models.rewatch import ShowRewatch, RewatchProgress
 
@@ -3754,17 +3754,13 @@ def _plex_watchlist_remote_map(remote_items: list[dict]) -> dict[str, dict]:
 
 
 async def _load_local_watchlist_state(db: AsyncSession, user_id: int):
-    """The native watchlist row (or None) plus typed key -> (media_id, title)
-    for its TMDB-mapped movies and shows."""
-    watchlist = await get_watchlist(db, user_id)
-    local_by_key = await load_watchlist_keys(db, watchlist.id) if watchlist else {}
-    return watchlist, local_by_key
+    """Typed key -> (media_id, title) for TMDB-mapped whole titles."""
+    return await load_watchlist_keys(db, user_id)
 
 
 async def _apply_local_watchlist_changes(
     db: AsyncSession,
     user_id: int,
-    watchlist,
     local_by_key: dict[str, tuple[int, str]],
     plan,
     remote_by_key: dict[str, dict],
@@ -3773,15 +3769,13 @@ async def _apply_local_watchlist_changes(
     """Apply the plan's local side. Returns the keys actually present
     afterwards: an import that failed stays out, so the baseline never
     records state that doesn't exist."""
-    from models.lists import ListItem
+    from models.watchlist import WatchlistItem
 
     applied = set(local_by_key)
 
     if plan.add_local and not tmdb_api_key:
         print("  Warning: skipping Plex watchlist imports - no TMDB API key configured")
     elif plan.add_local:
-        if not watchlist:
-            watchlist = await get_or_create_watchlist(db, user_id)
         for key in sorted(plan.add_local):
             item = remote_by_key.get(key, {})
             kind, _, raw_id = key.partition(":")
@@ -3832,39 +3826,19 @@ async def _apply_local_watchlist_changes(
                                 adult=d.get("adult", False),
                             )
 
-                    # Idempotent against a concurrent add from the lists UI, which
-                    # doesn't hold this connection's reconcile lock. uq_list_item was
-                    # replaced by the uq_list_item_season expression index (#142) -
-                    # ON CONFLICT ON CONSTRAINT needs a real constraint, not a bare
-                    # index, so the conflict target is given as the matching
-                    # expression list instead (verified against the actual index).
-                    # The -1 must be a literal, not a bound parameter: once this
-                    # statement's plan is executed 5+ times on the same connection,
-                    # Postgres switches from a per-execution custom plan to a cached
-                    # generic plan, which can no longer prove a coalesce(col, $N)
-                    # bind param is the same expression as the index's
-                    # coalesce(col, -1) - the arbiter match then silently fails with
-                    # "no unique or exclusion constraint matching the ON CONFLICT
-                    # specification" for every item after the 5th in a given run.
-                    await db.execute(
-                        insert(ListItem)
-                        .values(list_id=watchlist.id, media_id=media.id)
-                        .on_conflict_do_nothing(
-                            index_elements=[ListItem.list_id, ListItem.media_id, func.coalesce(ListItem.season_number, literal_column("-1"))]
-                        )
-                    )
+                    await add_media_to_watchlist(db, user_id, media.id)
                 applied.add(key)
             except Exception as exc:
                 print(f"  Warning: failed to import Plex watchlist item {key}: {exc}")
 
-    if plan.remove_local and watchlist:
+    if plan.remove_local:
         remove_ids = [local_by_key[key][0] for key in plan.remove_local if key in local_by_key]
         if remove_ids:
             await db.execute(
-                ListItem.__table__.delete().where(
-                    ListItem.list_id == watchlist.id,
-                    ListItem.media_id.in_(remove_ids),
-                    ListItem.season_number.is_(None),
+                WatchlistItem.__table__.delete().where(
+                    WatchlistItem.user_id == user_id,
+                    WatchlistItem.media_id.in_(remove_ids),
+                    WatchlistItem.season_number.is_(None),
                 )
             )
         applied -= set(plan.remove_local)
@@ -3965,13 +3939,7 @@ async def _reconcile_plex_watchlist(user_id: int, connection_id: int, tmdb_api_k
                 print(f"  {len(remote_items)} items in Plex watchlist")
                 remote_by_key = _plex_watchlist_remote_map(remote_items)
 
-                watchlist, local_by_key = await _load_local_watchlist_state(db, user_id)
-                if watchlist is None and baseline is not None:
-                    # The native watchlist is missing (it can't be deleted in the UI,
-                    # but "clear all lists" removes it). Without this reset,
-                    # every baseline key would read as a local deletion and wipe
-                    # the user's real Plex watchlist. Start over instead.
-                    baseline = None
+                local_by_key = await _load_local_watchlist_state(db, user_id)
 
                 plan = plan_watchlist_reconcile(
                     local_by_key.keys(),
@@ -3990,7 +3958,7 @@ async def _reconcile_plex_watchlist(user_id: int, connection_id: int, tmdb_api_k
                     return
 
                 applied_local = await _apply_local_watchlist_changes(
-                    db, user_id, watchlist, local_by_key, plan, remote_by_key, tmdb_api_key
+                    db, user_id, local_by_key, plan, remote_by_key, tmdb_api_key
                 )
                 failed_add, failed_remove = await _apply_remote_watchlist_changes(
                     conn, plan, local_by_key, remote_by_key

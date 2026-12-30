@@ -1758,7 +1758,7 @@ export const api = {
 
   watchlist: {
     list: (token: string) =>
-        get<{ movies: WatchlistMovie[]; shows: WatchlistShow[] }>("/watchlist", undefined, token),
+        get<{ movies: WatchlistMovie[]; shows: WatchlistShow[]; items: { id: number; media: MediaItem }[] }>("/watchlist", undefined, token),
     toggle: (
         body: { media_type: "movie" | "series"; tmdb_id: number; title?: string; poster_path?: string | null; release_date?: string | null },
         token: string,

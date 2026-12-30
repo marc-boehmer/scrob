@@ -628,11 +628,11 @@ class PlexWatchlistReconcileTests(unittest.IsolatedAsyncioTestCase):
         apply_remote = AsyncMock(return_value=remote_failures)
         with patch.object(sync, "async_sessionmaker", return_value=lambda *a, **k: db), \
              patch.object(sync.plex, "get_watchlist", AsyncMock(return_value=remote_items)), \
-             patch.object(sync, "_load_local_watchlist_state", AsyncMock(return_value=local_state)), \
+             patch.object(sync, "_load_local_watchlist_state", AsyncMock(return_value=local_state[1])), \
              patch.object(sync, "_apply_local_watchlist_changes", apply_local), \
              patch.object(sync, "_apply_remote_watchlist_changes", apply_remote):
             await sync._reconcile_plex_watchlist(1, db.conn.id, "tmdb-key")
-        local_plan = apply_local.call_args.args[4] if apply_local.call_args else None
+        local_plan = apply_local.call_args.args[3] if apply_local.call_args else None
         remote_plan = apply_remote.call_args.args[1] if apply_remote.call_args else None
         return local_plan, remote_plan, apply_local, apply_remote
 
@@ -648,10 +648,9 @@ class PlexWatchlistReconcileTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.baseline_writes, [[]])
         db.commit.assert_awaited()
 
-    async def test_deleted_managed_list_resets_baseline_instead_of_wiping_plex(self):
-        """Regression: with the list deleted in the UI, a stale baseline must
-        not turn the entire real Plex watchlist into push_remove calls."""
-        db = _ReconcileFakeDB(["movie:1", "show:2"], _wl_conn())
+    async def test_first_sync_after_migration_is_additive(self):
+        """Migration clears the baseline so both watchlists are merged safely."""
+        db = _ReconcileFakeDB(None, _wl_conn())
         remote = [_remote_item("movie", 1), _remote_item("show", 2)]
         local_plan, remote_plan, _, _ = await self._run(
             db, remote, (None, {}), applied_local={"movie:1", "show:2"},

@@ -368,7 +368,6 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
         {list.is_owner && list.items.length > 0 && (
           <div
             id="bulk-list-actions"
-            data-watchlist-id={otherLists.find((item) => item.is_watchlist)?.id ?? ""}
             class="mb-6 flex flex-col gap-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4"
           >
             <div class="flex flex-col sm:flex-row sm:items-center gap-3">
@@ -378,7 +377,7 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
               </label>
               <span id="bulk-selected-count" class="text-xs text-zinc-500">{m.list_selected_count({ count: 0 })}</span>
               <div class="flex flex-wrap items-center gap-2 sm:ml-auto">
-                {!list.is_watchlist && otherLists.some((item) => item.is_watchlist) && (
+                {!list.is_watchlist && (
                   <button
                     id="bulk-add-watchlist-btn"
                     type="button"
@@ -785,13 +784,14 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
   }
 
   async function addItemToList(targetListId, row) {
-    const response = await fetch(`/api/proxy/lists/${targetListId}/items`, {
+    const url = targetListId === 'watchlist' ? '/api/proxy/watchlist/items' : `/api/proxy/lists/${targetListId}/items`;
+    const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
       body: JSON.stringify({
         media_id: Number(row.dataset.mediaId),
         media_type: row.dataset.mediaType,
-        season_number: row.dataset.seasonNumber ? Number(row.dataset.seasonNumber) : null,
+        season_number: row.dataset.mediaType === 'series' && row.dataset.seasonNumber ? Number(row.dataset.seasonNumber) : null,
         notes: row.dataset.notes || null,
       }),
     });
@@ -827,11 +827,7 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
 
     let targetListId;
     if (action === 'watchlist') {
-      targetListId = bulkActions?.dataset.watchlistId;
-      if (!targetListId) {
-        setBulkActionStatus(m.common_please_try_again(), true);
-        return;
-      }
+      targetListId = 'watchlist';
     } else if (action === 'move') {
       targetListId = moveTarget?.value;
       if (!targetListId) return;

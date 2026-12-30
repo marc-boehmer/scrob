@@ -44,6 +44,8 @@
   "nav_watchlist": "Watchlist",
   "watchlist_add": "Add to watchlist",
   "watchlist_remove": "Remove from watchlist",
+  "watchlist_move_up": "Move up",
+  "watchlist_move_down": "Move down",
   "nav_history": "History",
   "nav_search_placeholder": "Search movies & shows...",
   "nav_toggle_theme": "Toggle Theme",

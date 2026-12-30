@@ -1305,6 +1305,17 @@ async def _merge_episode_media(
         else:
             row.media_id = canonical.id
 
+    from models.watchlist import WatchlistItem
+    for row in (await db.execute(select(WatchlistItem).where(WatchlistItem.media_id == divergent.id))).scalars().all():
+        clash = (await db.execute(select(WatchlistItem).where(
+            WatchlistItem.user_id == row.user_id, WatchlistItem.media_id == canonical.id,
+            WatchlistItem.season_number == row.season_number,
+        ))).scalars().first()
+        if clash:
+            await db.delete(row)
+        else:
+            row.media_id = canonical.id
+
     # Collection (+ its CollectionFile children, moved along with it): unique
     # per (user_id, media_id) - keep canonical's collection entry if the user
     # already has one, otherwise move divergent's whole entry over.

@@ -18,11 +18,12 @@ export const GET: APIRoute = async ({ url, locals, redirect, request }) => {
   try {
     if (kind === "watchlist") {
       const data = await api.watchlist.list(token);
-      const all = [...data.movies, ...data.shows];
-      if (all.length) {
-        const item = pick(all);
-        href = item.type === "series" ? episodeHref(item) : item.tmdb_id ? `/movie/${item.tmdb_id}` : null;
-      }
+      const links = data.items.map(({ media }) =>
+        media.type === "movie"
+          ? media.tmdb_id ? `/movie/${media.tmdb_id}` : null
+          : episodeHref(media),
+      ).filter((link): link is string => !!link);
+      if (links.length) href = pick(links);
     } else if (kind === "explore-movies" || kind === "explore-shows") {
       const isMovie = kind === "explore-movies";
       const genre = p.getAll("genre");

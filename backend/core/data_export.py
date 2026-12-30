@@ -36,6 +36,7 @@ from models.ratings import Rating
 from models.scrobble_connection import ScrobbleConnection
 from models.show import Show
 from models.users import User, UserSettings
+from models.watchlist import WatchlistItem
 
 HISTORY_CHUNK_SIZE = 2000
 COLLECTION_CHUNK_SIZE = 2000
@@ -100,10 +101,13 @@ def _slugify(name: str) -> str:
 
 
 def _movie_dict(media: Media) -> dict:
+    ids = {"tmdb": media.tmdb_id}
+    if media.tvdb_id:
+        ids["tvdb"] = media.tvdb_id
     return {
         "title": media.title,
         "year": _year(media.release_date),
-        "ids": {"tmdb": media.tmdb_id},
+        "ids": ids,
     }
 
 
@@ -242,11 +246,43 @@ async def build_collection(db: AsyncSession, user_id: int) -> dict[str, list[dic
 
 async def build_lists(db: AsyncSession, user_id: int) -> tuple[list[dict], list[dict], dict[str, list[dict]]]:
     """Returns (watchlist_items, lists_meta, {slug: items}) for custom lists."""
-    lists = (await db.execute(select(ListModel).where(ListModel.user_id == user_id))).scalars().all()
+    lists = (await db.execute(select(ListModel).where(
+        ListModel.user_id == user_id, ListModel.is_watchlist.is_(False),
+    ))).scalars().all()
 
     watchlist_items: list[dict] = []
     lists_meta: list[dict] = []
     list_items_by_slug: dict[str, list[dict]] = {}
+
+    watchlist_rows = (await db.execute(
+        select(WatchlistItem, Media).join(Media, Media.id == WatchlistItem.media_id)
+        .where(WatchlistItem.user_id == user_id)
+        .order_by(WatchlistItem.sort_order, WatchlistItem.added_at.desc(), WatchlistItem.id.desc())
+    )).all()
+    watchlist_shows = await _shows_by_id(db, {
+        media.show_id for _, media in watchlist_rows if media.media_type == MediaType.episode and media.show_id
+    })
+    for rank, (item, media) in enumerate(watchlist_rows, start=1):
+        entry = {"rank": rank, "id": item.id, "listed_at": _iso(item.added_at), "notes": item.note}
+        if media.media_type == MediaType.movie:
+            entry.update(type="movie", movie=_movie_dict(media))
+        elif media.media_type == MediaType.series:
+            entry.update(type="season" if item.season_number is not None else "show",
+                         show=_show_dict(media.tmdb_id, media.title, media.release_date, media.tvdb_id))
+            if item.season_number is not None:
+                entry["season"] = {"number": item.season_number}
+        elif media.media_type == MediaType.episode:
+            show = watchlist_shows.get(media.show_id)
+            entry.update(
+                type="episode",
+                episode={"season": media.season_number, "number": media.episode_number,
+                         "title": media.title, "ids": {"tmdb": media.tmdb_id, "tvdb": media.tvdb_id}},
+                show=_show_dict(show.tmdb_id if show else None, show.title if show else "",
+                                show.first_air_date if show else None, show.tvdb_id if show else None),
+            )
+        else:
+            continue
+        watchlist_items.append(entry)
 
     for lst in lists:
         rows = (await db.execute(
@@ -277,10 +313,6 @@ async def build_lists(db: AsyncSession, user_id: int) -> tuple[list[dict], list[
             else:
                 continue
             items.append(entry)
-
-        if lst.is_watchlist:
-            watchlist_items.extend(items)
-            continue
 
         slug = _slugify(lst.name)
         lists_meta.append({

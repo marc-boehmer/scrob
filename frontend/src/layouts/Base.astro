@@ -1997,24 +1997,75 @@ const bottomNavItem = (active: boolean) =>
 
       // Fetch lists
       let lists: { id: number; name: string; recommendation_type?: string | null }[] = [];
+      let watchlist: { id: number; media: { id?: number; type?: string; tmdb_id?: number | null; tvdb_id?: number | null; season_number?: number | null } }[] = [];
       try {
-        const data = await apiFetch('/lists');
+        const [data, saved] = await Promise.all([apiFetch('/lists'), apiFetch('/watchlist')]);
         lists = (data.lists ?? []).filter((list: { recommendation_type?: string | null }) => !list.recommendation_type);
-      } catch { lists = []; }
+        watchlist = saved.items ?? [];
+      } catch {
+        itemsEl.textContent = m.common_please_try_again();
+        return;
+      }
 
       const currentLists: number[] = JSON.parse(btn.dataset.inLists ?? '[]');
+      const watchlistSeason = _listMediaType === 'series' && _listSeasonNumber ? Number(_listSeasonNumber) : null;
+      const currentWatchlist = watchlist.find((entry) => {
+        const media = entry.media;
+        if (media.type !== _listMediaType) return false;
+        const same = (!!_listMediaId && media.id === Number(_listMediaId))
+          || (!!_listTmdbId && (_listTvdbOnly
+            ? media.tvdb_id === Number(_listTmdbId) : media.tmdb_id === Number(_listTmdbId)));
+        return same && (_listMediaType !== 'series' || (media.season_number ?? null) === watchlistSeason);
+      });
+      let watchlistEntryId = currentWatchlist?.id;
 
-      if (!lists.length) {
+      if (!lists.length && _listMediaType === 'person') {
         itemsEl.innerHTML = `<div class="px-3 py-2 text-xs text-zinc-500">${esc(m.list_popover_empty())}</div>`;
         return;
       }
 
-      itemsEl.innerHTML = lists.map(l => `
+      itemsEl.innerHTML = (_listMediaType === 'person' ? '' : `
+        <label class="flex items-center gap-2 px-3 py-2 hover:bg-zinc-800 cursor-pointer transition">
+          <input type="checkbox" data-watchlist ${currentWatchlist ? 'checked' : ''} class="w-3.5 h-3.5 rounded accent-blue-500" />
+          <span class="text-sm text-zinc-200 truncate">${esc(m.nav_watchlist())}</span>
+        </label>`) + lists.map(l => `
         <label class="flex items-center gap-2 px-3 py-2 hover:bg-zinc-800 cursor-pointer transition">
           <input type="checkbox" data-list-id="${esc(String(l.id))}" ${currentLists.includes(l.id) ? 'checked' : ''}
             class="w-3.5 h-3.5 rounded accent-blue-500" />
           <span class="text-sm text-zinc-200 truncate">${esc(l.name)}</span>
         </label>`).join('');
+
+      const watchlistCheckbox = itemsEl.querySelector<HTMLInputElement>('input[data-watchlist]');
+      watchlistCheckbox?.addEventListener('change', async () => {
+        watchlistCheckbox.disabled = true;
+        try {
+          if (watchlistCheckbox.checked) {
+            const body: Record<string, unknown> = { media_type: _listMediaType };
+            if (_listTmdbId) body[_listTvdbOnly ? 'tvdb_id' : 'tmdb_id'] = Number(_listTmdbId);
+            if (_listMediaId) body.media_id = Number(_listMediaId);
+            if (watchlistSeason != null) body.season_number = watchlistSeason;
+            if (_listMediaType === 'episode') {
+              const card = btn.closest<HTMLElement>('[data-card]');
+              if (card?.dataset.showTmdbId) body.show_tmdb_id = Number(card.dataset.showTmdbId);
+              if (card?.dataset.season) body.episode_season = Number(card.dataset.season);
+              if (card?.dataset.episodeNumber) body.episode_number = Number(card.dataset.episodeNumber);
+            }
+            const created = await apiFetch('/watchlist/items', 'POST', body);
+            watchlistEntryId = created.id;
+          } else {
+            if (!watchlistEntryId) throw new Error('Watchlist item not found');
+            await apiFetch(`/watchlist/items/${watchlistEntryId}`, 'DELETE');
+            watchlistEntryId = undefined;
+          }
+          if (window.location.pathname === '/watchlist') window.location.reload();
+        } catch (error) {
+          console.error('Watchlist update failed', error);
+          watchlistCheckbox.checked = !watchlistCheckbox.checked;
+          alertFromError(error);
+        } finally {
+          watchlistCheckbox.disabled = false;
+        }
+      });
 
       itemsEl.querySelectorAll<HTMLInputElement>('input[data-list-id]').forEach(cb => {
         cb.addEventListener('change', async () => {

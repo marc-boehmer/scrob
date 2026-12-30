@@ -39,6 +39,9 @@ def _sqlite_jsonb(_type, _compiler, **_kw):
 
 class FollowupTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        push = patch("routers.lists._push_watchlist_item", AsyncMock())
+        push.start()
+        self.addCleanup(push.stop)
         self.engine = create_async_engine("sqlite+aiosqlite://")
         tables = [
             User, UserSettings, Show, Media, WatchEvent, List, ListItem, WatchlistItem,
@@ -122,7 +125,7 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
     async def test_new_source_does_not_hide_release_for_existing_source(self):
         self.session.add_all([
             Media(id=3, media_type=MediaType.movie, title="Another", tmdb_id=100),
-            ListItem(list_id=1, media_id=3),
+            WatchlistItem(user_id=1, media_id=3),
             FollowupScan(
                 user_id=1, media_type="movie", tmdb_id=200,
                 checked_at=datetime.combine(self.today - timedelta(days=2), datetime.min.time()),

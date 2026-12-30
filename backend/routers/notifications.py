@@ -488,6 +488,8 @@ async def accept_sequel_prompt(
     await ensure_watchlist_item(db, current_user.id, media.id)
     await db.delete(note)
     await db.commit()
+    from routers.lists import _push_watchlist_item
+    await _push_watchlist_item(db, current_user.id, media)
     return {"status": "added"}
 
 
