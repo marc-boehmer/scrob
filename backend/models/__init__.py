@@ -40,6 +40,7 @@ from .connection_push_state import ConnectionPushState
 from .oauth_device import OAuthDeviceGrant
 from .oidc_identity import OidcIdentity
 from .saved_filter import SavedFilter
+from .web_push import WebPushKey, WebPushSubscription, WebPushDelivery
 
 __all__ = [
     "Base",
@@ -79,4 +80,5 @@ __all__ = [
     "FollowupAlert", "FollowupScan",
     "ReleaseAnnouncement",
     "SavedFilter",
+    "WebPushKey", "WebPushSubscription", "WebPushDelivery",
 ]

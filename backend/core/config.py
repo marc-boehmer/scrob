@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     secret_key: str
 
     server_url: str = "http://localhost:7330"
+    web_push_contact: str = "mailto:scrob@localhost"
 
     # Already set to UTC in the Dockerfiles (ENV TZ=UTC) for the container's own
     # system clock; reused here as the server-side "today" for pages that have

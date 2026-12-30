@@ -1165,6 +1165,12 @@ const bottomNavItem = (active: boolean) =>
         document.getElementById('user-menu')?.classList.add('hidden');
         if (opening) loadNotifications();
       });
+      if (new URL(window.location.href).searchParams.has('notifications')) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('notifications');
+        history.replaceState(history.state, '', url);
+        notifBtn?.click();
+      }
       notifPanel?.addEventListener('click', (e) => e.stopPropagation());
       document.addEventListener('click', () => notifPanel?.classList.add('hidden'));
       document.getElementById('user-menu-btn')?.addEventListener('click', () => notifPanel?.classList.add('hidden'));

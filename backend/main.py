@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from sqlalchemy.ext.asyncio import AsyncSession
 from db import engine
 from models import Base
-from routers import webhooks, media, history, ratings, sync, shows, auth, lists, oidc, profile, friends, notifications, trakt, simkl, wetrakr, mdblist, bingebase, comments, admin, compat, export, yamtrack, calendar, watchlist, saved_filters
+from routers import webhooks, media, history, ratings, sync, shows, auth, lists, oidc, profile, friends, notifications, trakt, simkl, wetrakr, mdblist, bingebase, comments, admin, compat, export, yamtrack, calendar, watchlist, saved_filters, web_push
 
 from core.access_log import install as install_access_log_redaction
 install_access_log_redaction()
@@ -879,12 +879,20 @@ async def lifespan(app: FastAPI):
     rating_digest_task = asyncio.create_task(_rating_digest_mailer())
     watchlist_alert_task = asyncio.create_task(_watchlist_alert_mailer())
     rating_reminder_task = asyncio.create_task(_rating_reminder_scheduler())
+    from core.web_push import run_web_push_worker
+    web_push_task = asyncio.create_task(run_web_push_worker())
     from core.runtime_backfill import run_runtime_backfill
     runtime_backfill_task = asyncio.create_task(run_runtime_backfill(async_session))
 
     yield
 
     runtime_backfill_task.cancel()
+
+    web_push_task.cancel()
+    try:
+        await web_push_task
+    except asyncio.CancelledError:
+        pass
 
     rating_digest_task.cancel()
     watchlist_alert_task.cancel()
@@ -980,6 +988,7 @@ app.include_router(lists.router, prefix="/lists", tags=["lists"])
 app.include_router(profile.router, prefix="/profile", tags=["profile"])
 app.include_router(friends.router, prefix="/friends", tags=["friends"])
 app.include_router(notifications.router, prefix="/notifications", tags=["notifications"])
+app.include_router(web_push.router, prefix="/web-push", tags=["web-push"])
 app.include_router(trakt.router, prefix="/trakt", tags=["trakt"])
 app.include_router(simkl.router, prefix="/simkl", tags=["simkl"])
 app.include_router(wetrakr.router, prefix="/wetrakr", tags=["wetrakr"])

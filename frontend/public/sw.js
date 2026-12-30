@@ -25,6 +25,28 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('push', (event) => {
+  let body = 'You have a new notification.';
+  if (event.data) {
+    try {
+      const payload = event.data.json();
+      if (typeof payload.body === 'string') body = payload.body;
+    } catch (error) {
+      console.error('[SW] Invalid push payload', error);
+    }
+  }
+  event.waitUntil(self.registration.showNotification('Scrob', {
+    body,
+    icon: '/web-app-manifest-192x192.png',
+    badge: '/web-app-manifest-192x192.png',
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(clients.openWindow('/?notifications=1'));
+});
+
 // ── Fetch ─────────────────────────────────────────────────────────────────────
 self.addEventListener('fetch', (event) => {
   const { request } = event;

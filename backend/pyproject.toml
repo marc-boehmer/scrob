@@ -41,5 +41,7 @@ dependencies = [
     "websockets==16.0",
     "xmltodict>=1.0.4",
     "pyotp>=2.9.0",
+    "pywebpush>=2.0.0,<3",
+    "requests>=2.34.2,<3",
     "slowapi>=0.1.9",
 ]
