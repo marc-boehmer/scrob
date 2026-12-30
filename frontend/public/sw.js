@@ -25,26 +25,74 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+function pushActionConfig(type) {
+  switch (type) {
+    case 'sequel_prompt':
+      return { endpoint: 'sequel', add: 'sequel_add', dismiss: 'sequel_dismiss' };
+    case 'friend_request':
+      return { endpoint: 'friend-request', add: 'friend_accept', dismiss: 'friend_decline' };
+    case 'friend_rewatch':
+      return { endpoint: 'recommendation', add: 'recommendation_accept', dismiss: 'recommendation_decline' };
+    default:
+      return null;
+  }
+}
+
 self.addEventListener('push', (event) => {
   let body = 'You have a new notification.';
+  let actionPayload = null;
+  let actionConfig = null;
   if (event.data) {
     try {
       const payload = event.data.json();
       if (typeof payload.body === 'string') body = payload.body;
+      const config = pushActionConfig(payload.type);
+      if (config && Number.isSafeInteger(payload.notification_id)
+          && payload.notification_id > 0 && typeof payload.add_label === 'string'
+          && typeof payload.dismiss_label === 'string') {
+        actionPayload = payload;
+        actionConfig = config;
+      }
     } catch (error) {
       console.error('[SW] Invalid push payload', error);
     }
   }
-  event.waitUntil(self.registration.showNotification('Scrob', {
+  const options = {
     body,
     icon: '/web-app-manifest-192x192.png',
     badge: '/web-app-manifest-192x192.png',
-  }));
+  };
+  if (actionPayload) {
+    options.data = { type: actionPayload.type, notificationId: actionPayload.notification_id };
+    options.actions = [
+      { action: actionConfig.add, title: actionPayload.add_label },
+      { action: actionConfig.dismiss, title: actionPayload.dismiss_label },
+    ];
+  }
+  event.waitUntil(self.registration.showNotification('Scrob', options));
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  event.waitUntil(clients.openWindow('/?notifications=1'));
+  event.waitUntil((async () => {
+    const data = event.notification.data;
+    const config = pushActionConfig(data?.type);
+    if (config && Number.isSafeInteger(data.notificationId)
+        && data.notificationId > 0 && (event.action === config.add || event.action === config.dismiss)) {
+      try {
+        const response = await fetch(`/api/proxy/notifications/${data.notificationId}/${config.endpoint}`, {
+          method: event.action === config.add ? 'POST' : 'DELETE',
+          credentials: 'same-origin',
+          redirect: 'error',
+        });
+        if (response.ok) return;
+        console.error('[SW] Notification action failed', response.status);
+      } catch (error) {
+        console.error('[SW] Notification action failed', error);
+      }
+    }
+    await clients.openWindow('/?notifications=1');
+  })());
 });
 
 // ── Fetch ─────────────────────────────────────────────────────────────────────

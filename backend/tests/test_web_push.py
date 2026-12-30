@@ -1,5 +1,6 @@
 import base64
 import importlib
+import json
 import os
 import unittest
 import uuid
@@ -17,7 +18,7 @@ from pywebpush import WebPushException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from core.web_push import _send, deliver_one
+from core.web_push import _send, deliver_one, push_payload
 from db import get_db
 from dependencies import get_current_user
 from routers.web_push import EndpointRequest, SubscriptionRequest, router, subscribe, unsubscribe, valid_push_endpoint
@@ -39,6 +40,32 @@ def _subscription(endpoint: str = ENDPOINT) -> SubscriptionRequest:
 
 
 class WebPushValidationTests(unittest.TestCase):
+    def test_sequel_payload_contains_localized_actions_and_movie_title(self):
+        payload = push_payload("sequel_prompt", "de-DE", 12, "Sequel")
+        self.assertEqual(payload["body"], "Sequel zur Watchlist hinzufügen?")
+        self.assertEqual(payload["notification_id"], 12)
+        self.assertEqual(payload["add_label"], "Zur Watchlist")
+        self.assertEqual(payload["dismiss_label"], "Nein danke")
+        self.assertEqual(push_payload("friend_request", "en", 3, "Private"), {
+            "body": "You have a new friend request.",
+        })
+        self.assertNotIn("notification_id", push_payload("sequel_prompt", "en", 3, None))
+
+    def test_friend_payloads_are_localized_and_require_context(self):
+        for language in ("en", "de", "fr", "pt"):
+            request = push_payload("friend_request", language, 4, None, "Alex")
+            recommendation = push_payload("friend_rewatch", language, 5, "Movie", "Alex")
+            self.assertIn("Alex", request["body"])
+            self.assertIn("Alex", recommendation["body"])
+            self.assertIn("Movie", recommendation["body"])
+            self.assertEqual((request["type"], request["notification_id"]), ("friend_request", 4))
+            self.assertEqual((recommendation["type"], recommendation["notification_id"]), ("friend_rewatch", 5))
+            self.assertTrue(request["add_label"] and request["dismiss_label"])
+            self.assertTrue(recommendation["add_label"] and recommendation["dismiss_label"])
+        self.assertEqual(push_payload("friend_request", "de", 4, None)["body"], "Du hast eine neue Freundschaftsanfrage.")
+        self.assertNotIn("notification_id", push_payload("friend_rewatch", "en", 5, None, "Alex"))
+        self.assertNotIn("notification_id", push_payload("friend_rewatch", "en", 5, "Movie"))
+
     def test_only_known_https_push_services_are_allowed(self):
         for endpoint in (ENDPOINT, "https://updates.push.services.mozilla.com/wpush/v2/x", "https://web.push.apple.com/x"):
             self.assertTrue(valid_push_endpoint(endpoint), endpoint)
@@ -76,8 +103,9 @@ class WebPushIntegrationTests(unittest.IsolatedAsyncioTestCase):
         schema = "webpush_test_" + uuid.uuid4().hex
         await self.connection.execute(text(f'CREATE SCHEMA "{schema}"'))
         await self.connection.execute(text(f'SET LOCAL search_path TO "{schema}", public'))
-        await self.connection.execute(text("CREATE TABLE users (id integer PRIMARY KEY)"))
+        await self.connection.execute(text("CREATE TABLE users (id integer PRIMARY KEY, username text)"))
         await self.connection.execute(text("CREATE TABLE user_settings (user_id integer PRIMARY KEY, ui_language text)"))
+        await self.connection.execute(text("CREATE TABLE user_profiles (user_id integer PRIMARY KEY, display_name text)"))
         await self.connection.execute(text("""
             CREATE TABLE release_announcements (
                 id serial PRIMARY KEY, version text UNIQUE, title text, body text
@@ -86,10 +114,11 @@ class WebPushIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.connection.execute(text("""
             CREATE TABLE notifications (
                 id serial PRIMARY KEY, user_id integer REFERENCES users(id), actor_id integer, type text,
-                release_announcement_id integer, is_read boolean, created_at timestamp DEFAULT now()
+                release_announcement_id integer, is_read boolean, shared_media_title text,
+                created_at timestamp DEFAULT now()
             )
         """))
-        await self.connection.execute(text("INSERT INTO users (id) VALUES (1), (2)"))
+        await self.connection.execute(text("INSERT INTO users (id, username) VALUES (1, 'recipient'), (2, 'sender')"))
 
         def upgrade(connection):
             with Operations.context(MigrationContext.configure(connection)):
@@ -183,3 +212,42 @@ class WebPushIntegrationTests(unittest.IsolatedAsyncioTestCase):
             send.side_effect = WebPushException("expired", response=SimpleNamespace(status_code=410))
             self.assertTrue(await deliver_one())
             self.assertEqual(await self.connection.scalar(text("SELECT count(*) FROM web_push_subscriptions")), 0)
+
+    async def test_sequel_delivery_includes_action_metadata(self):
+        await subscribe(_subscription(), SimpleNamespace(id=1), self.session)
+        notification_id = await self.connection.scalar(text(
+            "INSERT INTO notifications (user_id, type, shared_media_title) "
+            "VALUES (1, 'sequel_prompt', 'Sequel') RETURNING id"
+        ))
+
+        def new_session():
+            return AsyncSession(bind=self.connection, join_transaction_mode="create_savepoint")
+
+        with patch("core.web_push.AsyncSessionLocal", new_session), patch("core.web_push._send") as send:
+            self.assertTrue(await deliver_one())
+        payload = json.loads(send.call_args.args[2])
+        self.assertEqual(payload["notification_id"], notification_id)
+        self.assertIn("Sequel", payload["body"])
+        self.assertEqual(payload["add_label"], "Add to watchlist")
+
+    async def test_friend_deliveries_include_actor_and_recommendation_title(self):
+        await subscribe(_subscription(), SimpleNamespace(id=1), self.session)
+        await self.connection.execute(text("INSERT INTO user_profiles (user_id, display_name) VALUES (2, 'Alex')"))
+        await self.connection.execute(text(
+            "INSERT INTO notifications (user_id, actor_id, type, shared_media_title) VALUES "
+            "(1, 2, 'friend_request', NULL), (1, 2, 'friend_rewatch', 'Movie')"
+        ))
+
+        def new_session():
+            return AsyncSession(bind=self.connection, join_transaction_mode="create_savepoint")
+
+        with patch("core.web_push.AsyncSessionLocal", new_session), patch("core.web_push._send") as send:
+            self.assertTrue(await deliver_one())
+            request = json.loads(send.call_args.args[2])
+            self.assertTrue(await deliver_one())
+            recommendation = json.loads(send.call_args.args[2])
+        self.assertEqual(request["type"], "friend_request")
+        self.assertIn("Alex", request["body"])
+        self.assertEqual(recommendation["type"], "friend_rewatch")
+        self.assertIn("Alex", recommendation["body"])
+        self.assertIn("Movie", recommendation["body"])

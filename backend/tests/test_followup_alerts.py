@@ -28,7 +28,7 @@ from models.release_announcement import ReleaseAnnouncement
 from models.show import Show
 from models.users import User, UserSettings
 from models.watchlist import WatchlistItem
-from routers.notifications import dismiss_sequel_prompt, list_notifications
+from routers.notifications import accept_sequel_prompt, dismiss_sequel_prompt, list_notifications
 from routers.watchlist import WatchlistToggleRequest, toggle_watchlist
 
 
@@ -227,6 +227,42 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(result["in_watchlist"])
         self.assertIsNotNone((await self.session.execute(select(WatchlistItem))).scalar_one_or_none())
+
+    async def test_accept_sequel_is_owned_and_adds_to_in_app_watchlist(self):
+        note = Notification(
+            user_id=1, type="sequel_prompt", shared_media_title="Sequel",
+            shared_media_link="/movie/201",
+        )
+        self.session.add(note)
+        await self.session.commit()
+        with self.assertRaises(HTTPException) as error:
+            await accept_sequel_prompt(note.id, SimpleNamespace(id=2), self.session)
+        self.assertEqual(error.exception.status_code, 404)
+        self.assertEqual((await self.session.execute(select(WatchlistItem))).scalars().all(), [])
+        await accept_sequel_prompt(note.id, SimpleNamespace(id=1), self.session)
+        item = (await self.session.execute(select(WatchlistItem))).scalar_one()
+        media = await self.session.get(Media, item.media_id)
+        self.assertEqual((media.tmdb_id, media.title), (201, "Sequel"))
+        self.assertIsNone(await self.session.get(Notification, note.id))
+
+    async def test_accept_sequel_leaves_existing_watchlist_item(self):
+        self.session.add_all([
+            WatchlistItem(user_id=1, media_id=2),
+            Notification(user_id=1, type="sequel_prompt", shared_media_title="Original", shared_media_link="/movie/200"),
+        ])
+        await self.session.commit()
+        note = (await self.session.execute(select(Notification))).scalar_one()
+        await accept_sequel_prompt(note.id, SimpleNamespace(id=1), self.session)
+        self.assertEqual(len((await self.session.execute(select(WatchlistItem))).scalars().all()), 1)
+
+    async def test_accept_sequel_rejects_invalid_link(self):
+        note = Notification(user_id=1, type="sequel_prompt", shared_media_title="Bad", shared_media_link="/show/201")
+        self.session.add(note)
+        await self.session.commit()
+        with self.assertRaises(HTTPException) as error:
+            await accept_sequel_prompt(note.id, SimpleNamespace(id=1), self.session)
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertIsNotNone(await self.session.get(Notification, note.id))
 
     async def test_sequel_fetch_failure_is_retried_and_old_imports_ignored(self):
         event = (await self.session.execute(select(WatchEvent).where(WatchEvent.media_id == 2))).scalar_one()

@@ -1078,7 +1078,7 @@ const bottomNavItem = (active: boolean) =>
             a.classList.add('flex-1', 'min-w-0');
             const actions = document.createElement('div');
             actions.className = 'flex items-center gap-1.5 shrink-0';
-            const respond = (label: string, title: string, cls: string, method: 'POST' | 'DELETE', path: string) => {
+            const respond = (label: string, title: string, cls: string, method: 'POST' | 'DELETE') => {
               const btn = document.createElement('button');
               btn.type = 'button';
               btn.title = title;
@@ -1088,7 +1088,7 @@ const bottomNavItem = (active: boolean) =>
               btn.addEventListener('click', async () => {
                 actions.querySelectorAll('button').forEach((b) => ((b as HTMLButtonElement).disabled = true));
                 try {
-                  const res = await fetch(`/api/proxy/friends/${n.actor?.id}${path}`, { method, headers: authHeaders() });
+                  const res = await fetch(`/api/proxy/notifications/${n.id}/friend-request`, { method, headers: authHeaders() });
                   if (res.ok) { await loadNotifications(); return; }
                 } catch {}
                 actions.querySelectorAll('button').forEach((b) => ((b as HTMLButtonElement).disabled = false));
@@ -1096,8 +1096,8 @@ const bottomNavItem = (active: boolean) =>
               return btn;
             };
             actions.append(
-              respond('✓', m.notifications_accept_friend(), 'border-green-500/30 bg-green-500/10 text-green-400 hover:bg-green-500/20', 'POST', '/accept'),
-              respond('✕', m.notifications_decline_friend(), 'border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20', 'DELETE', ''),
+              respond('✓', m.notifications_accept_friend(), 'border-green-500/30 bg-green-500/10 text-green-400 hover:bg-green-500/20', 'POST'),
+              respond('✕', m.notifications_decline_friend(), 'border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20', 'DELETE'),
             );
             li.append(a, actions);
           } else if (n.type === 'sequel_prompt') {
@@ -1119,16 +1119,12 @@ const bottomNavItem = (active: boolean) =>
               decline.disabled = true;
               try {
                 if (add) {
-                  const match = /^\/movie\/(\d+)$/.exec(n.media?.link ?? '');
-                  if (!match) throw new Error('Invalid movie link');
-                  const addRes = await fetch('/api/proxy/watchlist/toggle', {
-                    method: 'POST',
-                    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ media_type: 'movie', tmdb_id: Number(match[1]), title: n.media?.title, ensure: true }),
-                  });
+                  const addRes = await fetch(`/api/proxy/notifications/${n.id}/sequel`, { method: 'POST', headers: authHeaders() });
                   if (!addRes.ok) throw new Error('Could not add to watchlist');
+                  await loadNotifications();
+                } else {
+                  await dismiss();
                 }
-                await dismiss();
               } catch {
                 action.textContent = m.notifications_sequel_failed();
                 action.disabled = false;

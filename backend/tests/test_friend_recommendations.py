@@ -73,6 +73,60 @@ class FriendRecommendationTests(unittest.IsolatedAsyncioTestCase):
         with patch("routers.notifications.email_friend_media_share", AsyncMock()):
             return await notifications.share_media(request, sender, self.session)
 
+    async def test_notification_friend_actions_require_owned_pending_incoming_request(self):
+        friendship = (await self.session.execute(select(Friendship).where(
+            Friendship.requester_id == 1, Friendship.addressee_id == 2,
+        ))).scalar_one()
+        friendship.status = "pending"
+        note = Notification(user_id=2, actor_id=1, type="friend_request")
+        self.session.add(note)
+        await self.session.commit()
+        for action in (notifications.accept_notification_friend_request, notifications.decline_notification_friend_request):
+            with self.assertRaises(HTTPException) as raised:
+                await action(note.id, self.users[2], self.session)
+            self.assertEqual(raised.exception.status_code, 404)
+        result = await notifications.accept_notification_friend_request(note.id, self.users[1], self.session)
+        self.assertEqual(result["status"], "friends")
+        await self.session.refresh(friendship)
+        self.assertEqual(friendship.status, "accepted")
+        self.assertIsNone(await self.session.get(Notification, note.id))
+
+    async def test_decline_request_never_unfriends_or_removes_outgoing_request(self):
+        friendship = (await self.session.execute(select(Friendship).where(
+            Friendship.requester_id == 1, Friendship.addressee_id == 2,
+        ))).scalar_one()
+        stale = Notification(user_id=2, actor_id=1, type="friend_request")
+        outgoing = Notification(user_id=1, actor_id=2, type="friend_request")
+        self.session.add_all([stale, outgoing])
+        await self.session.commit()
+        for action in (notifications.accept_notification_friend_request, notifications.decline_notification_friend_request):
+            with self.assertRaises(HTTPException):
+                await action(stale.id, self.users[1], self.session)
+        await self.session.refresh(friendship)
+        self.assertEqual(friendship.status, "accepted")
+        friendship.status = "pending"
+        await self.session.commit()
+        with self.assertRaises(HTTPException):
+            await notifications.decline_notification_friend_request(outgoing.id, self.users[0], self.session)
+        result = await notifications.decline_notification_friend_request(stale.id, self.users[1], self.session)
+        self.assertEqual(result["status"], "none")
+        self.assertIsNone(await self.session.get(Friendship, friendship.id))
+        with self.assertRaises(HTTPException):
+            await notifications.decline_notification_friend_request(stale.id, self.users[1], self.session)
+
+    async def test_friend_action_rejects_other_notification_types(self):
+        friendship = (await self.session.execute(select(Friendship).where(
+            Friendship.requester_id == 1, Friendship.addressee_id == 2,
+        ))).scalar_one()
+        friendship.status = "pending"
+        note = Notification(user_id=2, actor_id=1, type="friend_rewatch")
+        self.session.add(note)
+        await self.session.commit()
+        with self.assertRaises(HTTPException):
+            await notifications.accept_notification_friend_request(note.id, self.users[1], self.session)
+        await self.session.refresh(friendship)
+        self.assertEqual(friendship.status, "pending")
+
     async def test_unwatched_recommendations_merge_friends_and_keep_separate_lists(self):
         await self.share(self.users[0])
         await self.share(self.users[2])

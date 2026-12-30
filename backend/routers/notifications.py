@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,7 +13,8 @@ from core.watchlist_alerts import WATCHLIST_RELEASE, WATCHLIST_STREAMING
 from core.followup_alerts import FOLLOWUP_ALERT, followup_message
 from core.rating_reminders import RATING_REMINDER
 from core.sequel_prompts import SEQUEL_PROMPT
-from core.notifications import FRIEND_MEDIA_SHARE, email_friend_media_share, sender_media_rating
+from core.notifications import FRIEND_MEDIA_SHARE, FRIEND_REQUEST, clear_friend_request, email_friend_media_share, sender_media_rating
+from core.friends import ACCEPTED, PENDING
 from core.friend_recommendations import (
     add_recommendation, has_watched, in_recommendation_list, lock_recipient, resolve_recommended_media,
 )
@@ -357,6 +359,45 @@ async def share_media(
     return {"sent": len(body.recipient_ids)}
 
 
+async def _respond_to_friend_request(notification_id: int, current_user: User, db: AsyncSession, accept: bool):
+    note = (await db.execute(select(Notification).where(
+        Notification.id == notification_id, Notification.user_id == current_user.id,
+        Notification.type == FRIEND_REQUEST,
+    ).with_for_update())).scalar_one_or_none()
+    if note is None or note.actor_id is None:
+        raise HTTPException(status_code=404, detail="Friend request not found")
+    conditions = (
+        Friendship.requester_id == note.actor_id,
+        Friendship.addressee_id == current_user.id,
+        Friendship.status == PENDING,
+    )
+    statement = update(Friendship).where(*conditions).values(status=ACCEPTED) if accept else delete(Friendship).where(*conditions)
+    result = await db.execute(statement.returning(Friendship.id))
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Friend request not found")
+    await clear_friend_request(db, note.actor_id, current_user.id)
+    await db.commit()
+    return {"status": "friends" if accept else "none"}
+
+
+@router.post("/{notification_id}/friend-request")
+async def accept_notification_friend_request(
+    notification_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await _respond_to_friend_request(notification_id, current_user, db, True)
+
+
+@router.delete("/{notification_id}/friend-request")
+async def decline_notification_friend_request(
+    notification_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await _respond_to_friend_request(notification_id, current_user, db, False)
+
+
 @router.post("/{notification_id}/recommendation")
 async def accept_rewatch_recommendation(
     notification_id: int,
@@ -419,6 +460,35 @@ async def dismiss_sequel_prompt(
         raise HTTPException(status_code=404, detail="Suggestion not found")
     await db.commit()
     return {"status": "dismissed"}
+
+
+@router.post("/{notification_id}/sequel")
+async def accept_sequel_prompt(
+    notification_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from core.enrichment import create_media_safely
+    from models.base import MediaType
+    from routers.watchlist import _find_media, ensure_watchlist_item
+
+    note = (await db.execute(select(Notification).where(
+        Notification.id == notification_id, Notification.user_id == current_user.id,
+        Notification.type == SEQUEL_PROMPT,
+    ).with_for_update())).scalar_one_or_none()
+    if note is None:
+        raise HTTPException(status_code=404, detail="Suggestion not found")
+    match = re.fullmatch(r"/movie/([1-9]\d*)", note.shared_media_link or "")
+    if not match or not note.shared_media_title:
+        raise HTTPException(status_code=400, detail="Invalid suggestion")
+    tmdb_id = int(match.group(1))
+    media = await _find_media(db, MediaType.movie, tmdb_id)
+    if media is None:
+        media, _ = await create_media_safely(db, tmdb_id, MediaType.movie, title=note.shared_media_title)
+    await ensure_watchlist_item(db, current_user.id, media.id)
+    await db.delete(note)
+    await db.commit()
+    return {"status": "added"}
 
 
 @router.get("/share-rating")

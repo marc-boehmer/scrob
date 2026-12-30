@@ -11,7 +11,8 @@ from core.config import settings
 from core.timeutil import utcnow
 from db import AsyncSessionLocal
 from models.notification import Notification
-from models.users import UserSettings
+from models.profile import UserProfileData
+from models.users import User, UserSettings
 from models.web_push import WebPushDelivery, WebPushKey, WebPushSubscription
 from routers.web_push import valid_push_endpoint
 
@@ -76,6 +77,57 @@ MESSAGES = {
     },
 }
 
+SEQUEL_ACTIONS = {
+    "en": ("Add {title} to your watchlist?", "Add to watchlist", "No thanks"),
+    "de": ("{title} zur Watchlist hinzufügen?", "Zur Watchlist", "Nein danke"),
+    "fr": ("Ajouter {title} à votre liste ?", "Ajouter à la liste", "Non merci"),
+    "pt": ("Adicionar {title} à tua lista?", "Adicionar à lista", "Não, obrigado"),
+}
+
+FRIEND_REQUEST_ACTIONS = {
+    "en": ("{actor} sent you a friend request.", "Accept", "Decline"),
+    "de": ("{actor} hat dir eine Freundschaftsanfrage gesendet.", "Annehmen", "Ablehnen"),
+    "fr": ("{actor} vous a envoyé une demande d'ami.", "Accepter", "Refuser"),
+    "pt": ("{actor} enviou-te um pedido de amizade.", "Aceitar", "Recusar"),
+}
+
+REWATCH_ACTIONS = {
+    "en": ("{actor} recommends {title}, which you have already watched.", "Add recommendation", "No thanks"),
+    "de": ("{actor} empfiehlt dir {title}, den du bereits gesehen hast.", "Empfehlung hinzufügen", "Nein danke"),
+    "fr": ("{actor} vous recommande {title}, que vous avez déjà vu.", "Ajouter la recommandation", "Non merci"),
+    "pt": ("{actor} recomenda-te {title}, que já viste.", "Adicionar recomendação", "Não, obrigado"),
+}
+
+
+def push_payload(
+    kind: str, language: str | None, notification_id: int, title: str | None, actor_name: str | None = None,
+) -> dict[str, str | int]:
+    locale = (language or "en").split("-")[0].lower()
+    messages = MESSAGES.get(locale, MESSAGES["en"])
+    payload: dict[str, str | int] = {"body": messages.get(kind, messages["default"])}
+    if kind == "sequel_prompt" and title:
+        message, add, dismiss = SEQUEL_ACTIONS.get(locale, SEQUEL_ACTIONS["en"])
+        payload.update(
+            body=message.format(title=title[:150]),
+            type=kind,
+            notification_id=notification_id,
+            add_label=add,
+            dismiss_label=dismiss,
+        )
+    elif kind == "friend_request" and actor_name:
+        message, accept, decline = FRIEND_REQUEST_ACTIONS.get(locale, FRIEND_REQUEST_ACTIONS["en"])
+        payload.update(
+            body=message.format(actor=actor_name[:150]), type=kind, notification_id=notification_id,
+            add_label=accept, dismiss_label=decline,
+        )
+    elif kind == "friend_rewatch" and actor_name and title:
+        message, accept, decline = REWATCH_ACTIONS.get(locale, REWATCH_ACTIONS["en"])
+        payload.update(
+            body=message.format(actor=actor_name[:150], title=title[:150]), type=kind,
+            notification_id=notification_id, add_label=accept, dismiss_label=decline,
+        )
+    return payload
+
 
 class _NoRedirectSession(requests.Session):
     def post(self, url, **kwargs):
@@ -104,10 +156,15 @@ def _send(subscription: WebPushSubscription, private_key: str, payload: str) -> 
 async def deliver_one() -> bool:
     async with AsyncSessionLocal() as db:
         row = (await db.execute(
-            select(WebPushDelivery, WebPushSubscription, Notification.type, UserSettings.ui_language)
+            select(
+                WebPushDelivery, WebPushSubscription, Notification.type, UserSettings.ui_language,
+                Notification.id, Notification.shared_media_title, User.username, UserProfileData.display_name,
+            )
             .join(WebPushSubscription, WebPushSubscription.id == WebPushDelivery.subscription_id)
             .join(Notification, Notification.id == WebPushDelivery.notification_id)
             .outerjoin(UserSettings, UserSettings.user_id == WebPushSubscription.user_id)
+            .outerjoin(User, User.id == Notification.actor_id)
+            .outerjoin(UserProfileData, UserProfileData.user_id == User.id)
             .where(WebPushDelivery.next_attempt_at <= utcnow())
             .order_by(WebPushDelivery.next_attempt_at, WebPushDelivery.id)
             .limit(1)
@@ -115,12 +172,11 @@ async def deliver_one() -> bool:
         )).first()
         if not row:
             return False
-        delivery, subscription, kind, language = row
+        delivery, subscription, kind, language, notification_id, title, username, display_name = row
         key = await db.get(WebPushKey, 1)
         if key is None:
             raise RuntimeError("Web push key is missing")
-        messages = MESSAGES.get((language or "en").split("-")[0], MESSAGES["en"])
-        payload = json.dumps({"body": messages.get(kind, messages["default"])})
+        payload = json.dumps(push_payload(kind, language, notification_id, title, display_name or username), ensure_ascii=False)
         try:
             await asyncio.to_thread(_send, subscription, key.private_key, payload)
         except WebPushException as exc:

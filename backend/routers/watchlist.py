@@ -28,6 +28,21 @@ async def _find_media(db: AsyncSession, media_type: MediaType, tmdb_id: int) -> 
     )).scalars().first()
 
 
+async def ensure_watchlist_item(db: AsyncSession, user_id: int, media_id: int) -> None:
+    try:
+        async with db.begin_nested():
+            db.add(WatchlistItem(user_id=user_id, media_id=media_id))
+            await db.flush()
+    except IntegrityError:
+        existing = (await db.execute(
+            select(WatchlistItem.id).where(
+                WatchlistItem.user_id == user_id, WatchlistItem.media_id == media_id,
+            )
+        )).scalar_one_or_none()
+        if existing is None:
+            raise
+
+
 @router.get("")
 async def get_watchlist(
     db: AsyncSession = Depends(get_db),
@@ -143,15 +158,7 @@ async def toggle_watchlist(
         await db.commit()
         return {"status": "ok", "in_watchlist": False}
 
-    try:
-        async with db.begin_nested():
-            db.add(WatchlistItem(user_id=current_user.id, media_id=media.id))
-            await db.flush()
-    except IntegrityError:
-        # Double-tap race lost against the unique (user_id, media_id)
-        # constraint - the row is there, so report it as present.
-        await db.rollback()
-        return {"status": "ok", "in_watchlist": True}
+    await ensure_watchlist_item(db, current_user.id, media.id)
     await db.commit()
     return {"status": "ok", "in_watchlist": True}
 
