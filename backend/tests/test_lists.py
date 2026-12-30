@@ -267,10 +267,16 @@ class CopyPublicListTests(unittest.IsolatedAsyncioTestCase):
                 ListItem(list_id=source.id, media_id=first.id, sort_order=1, notes="first note"),
             ])
             private = ListModel(user_id=owner.id, name="Private", privacy_level=PrivacyLevel.private)
-            db.add(private)
+            friends_only = ListModel(
+                user_id=owner.id,
+                name="Friends only",
+                privacy_level=PrivacyLevel.friends_only,
+            )
+            db.add_all([private, friends_only])
             await db.commit()
             self.source_id = source.id
             self.private_id = private.id
+            self.friends_only_id = friends_only.id
 
     async def test_copies_public_list_items_into_a_private_list(self) -> None:
         from models.base import PrivacyLevel
@@ -299,7 +305,18 @@ class CopyPublicListTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item.notes for item in items], ["first note", "second note"])
         self.assertEqual([item.sort_order for item in items], [0, 1])
 
-    async def test_rejects_non_public_lists(self) -> None:
+    async def test_copies_friends_only_list_when_users_are_friends(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        async with self.Session() as db:
+            with patch("routers.lists.are_friends", AsyncMock(return_value=True)):
+                result = await lists.copy_public_list(
+                    self.friends_only_id, db=db, current_user=SimpleNamespace(id=2, role="user"),
+                )
+        self.assertEqual(result["name"], "Friends only (Copy)")
+
+    async def test_rejects_private_lists(self) -> None:
         from fastapi import HTTPException
         from types import SimpleNamespace
 
@@ -309,6 +326,19 @@ class CopyPublicListTests(unittest.IsolatedAsyncioTestCase):
                     self.private_id, db=db, current_user=SimpleNamespace(id=2),
                 )
         self.assertEqual(ctx.exception.status_code, 404)
+
+    async def test_rejects_friends_only_list_for_non_friends(self) -> None:
+        from fastapi import HTTPException
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        async with self.Session() as db:
+            with patch("routers.lists.are_friends", AsyncMock(return_value=False)):
+                with self.assertRaises(HTTPException) as ctx:
+                    await lists.copy_public_list(
+                        self.friends_only_id, db=db, current_user=SimpleNamespace(id=2, role="user"),
+                    )
+        self.assertEqual(ctx.exception.status_code, 403)
 
 
 class ParseTvdbListRefTests(unittest.TestCase):

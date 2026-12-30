@@ -82,7 +82,7 @@ This is a fork of [ellite/scrob](https://github.com/ellite/scrob) that adds a so
 - **Season ratings**: Rate individual seasons separately from the overall show.
 - **Rewatches**: Start a rewatch on any show and Scrob tracks progress for that cycle separately, without touching your original watch history.
 - **Watchlist**: One watchlist that Plex, Trakt, MDBList and Simkl all sync with, so a title added on any of them shows up once and reaches the others. See [Watchlist](#watchlist).
-- **Personal lists**: Create and curate lists of movies and shows. Mark them public to share with other users on the same instance, or copy a public list into your own private lists.
+- **Personal lists**: Create and curate lists of movies and shows. Mark them public to share with other users on the same instance, or copy public and friends-only lists shared with you into your own private lists.
 - **Comments**: Leave comments on movies, shows, seasons, and episodes.
 - **Social**: Follow other users and see their activity. Following is one-way and only available for public profiles.
 - **Friends**: Search for people by display name or username and send friend requests directly from the **Friends** page, or send a request from a profile or user search. The other person accepts (or declines) on the **Friends** page in the user menu. Friends are mutual and can see each other's friends-only profile, lists and ratings.

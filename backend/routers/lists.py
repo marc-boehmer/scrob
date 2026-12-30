@@ -1014,8 +1014,10 @@ async def copy_public_list(
         .where(ListModel.id == list_id)
     )
     source = result.scalar_one_or_none()
-    if not source or source.privacy_level != PrivacyLevel.public:
-        raise HTTPException(status_code=404, detail="Public list not found")
+    if not source or source.privacy_level not in (PrivacyLevel.public, PrivacyLevel.friends_only):
+        raise HTTPException(status_code=404, detail="List not found or not available to copy")
+    if source.privacy_level == PrivacyLevel.friends_only:
+        await _check_list_access(source, current_user, db)
 
     copied = ListModel(
         user_id=current_user.id,

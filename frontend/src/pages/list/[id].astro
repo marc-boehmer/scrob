@@ -124,7 +124,7 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
           </div>
 
           <div class="flex gap-2 shrink-0">
-            {user && token && !list.is_owner && list.privacy_level === "public" && (
+            {user && token && !list.is_owner && ["public", "friends_only"].includes(list.privacy_level) && (
               <button
                 id="copy-list-btn"
                 class="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl transition-all text-sm cursor-pointer disabled:opacity-50"
