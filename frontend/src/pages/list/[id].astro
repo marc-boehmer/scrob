@@ -365,6 +365,63 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
             </div>
           )}
         </div>
+        {list.is_owner && list.items.length > 0 && (
+          <div
+            id="bulk-list-actions"
+            data-watchlist-id={otherLists.find((item) => item.is_watchlist)?.id ?? ""}
+            class="mb-6 flex flex-col gap-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4"
+          >
+            <div class="flex flex-col sm:flex-row sm:items-center gap-3">
+              <label class="flex items-center gap-2 text-sm text-zinc-300 cursor-pointer">
+                <input id="select-all-list-items" type="checkbox" class="accent-blue-500" />
+                <span>{m.list_select_all_items()}</span>
+              </label>
+              <span id="bulk-selected-count" class="text-xs text-zinc-500">{m.list_selected_count({ count: 0 })}</span>
+              <div class="flex flex-wrap items-center gap-2 sm:ml-auto">
+                {!list.is_watchlist && otherLists.some((item) => item.is_watchlist) && (
+                  <button
+                    id="bulk-add-watchlist-btn"
+                    type="button"
+                    disabled
+                    class="px-3 py-2 text-xs font-bold rounded-lg bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {m.list_bulk_add_watchlist()}
+                  </button>
+                )}
+                <div class="flex items-center gap-2">
+                  <label for="bulk-move-target" class="text-xs text-zinc-400">{m.list_bulk_move_to()}</label>
+                  <select
+                    id="bulk-move-target"
+                    disabled
+                    class="max-w-40 bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-2 text-xs text-zinc-200 disabled:opacity-50"
+                  >
+                    <option value="">{m.list_bulk_choose_list()}</option>
+                    {otherLists.filter((item) => !item.recommendation_type).map((item) => (
+                      <option value={item.id}>{item.name}</option>
+                    ))}
+                  </select>
+                  <button
+                    id="bulk-move-btn"
+                    type="button"
+                    disabled
+                    class="px-3 py-2 text-xs font-bold rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {m.list_bulk_move()}
+                  </button>
+                </div>
+                <button
+                  id="bulk-delete-btn"
+                  type="button"
+                  disabled
+                  class="px-3 py-2 text-xs font-bold rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {m.list_bulk_delete()}
+                </button>
+              </div>
+            </div>
+            <p id="bulk-action-status" class="hidden text-xs" role="status" aria-live="polite"></p>
+          </div>
+        )}
         {list.items.length === 0 ? (
           <div id="empty-state" class="text-center py-16 bg-zinc-900/20 border border-zinc-800/50 border-dashed rounded-3xl">
             <div class="text-4xl mb-3">📋</div>
@@ -374,8 +431,13 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
           <div id="items-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-6">
             {list.items.map((entry) => (
               <div
+                class="relative list-item-row"
                 data-item-id={entry.id}
                 data-item-title={entry.media.title}
+                data-media-id={entry.media.id}
+                data-media-type={entry.media.type}
+                data-season-number={entry.media.season_number ?? ""}
+                data-notes={entry.notes ?? ""}
                 data-type={entry.media.type}
                 data-title={entry.media.title}
                 data-rating={entry.media.tmdb_rating ?? ""}
@@ -383,6 +445,15 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
                 data-added-at={entry.added_at}
               >
                 <MediaCard item={entry.media}>
+                  {list.is_owner && (
+                    <label class="absolute top-1.5 left-1.5 z-20 flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-950/90 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        class="bulk-item-checkbox accent-blue-500"
+                        aria-label={m.list_select_item({ title: entry.media.title })}
+                      />
+                    </label>
+                  )}
                   {list.is_owner && !list.recommendation_type && (
                     <button
                       class="remove-item-btn absolute top-1.5 right-1.5 z-10 w-7 h-7 rounded-lg flex items-center justify-center bg-zinc-950/80 border border-zinc-800 text-zinc-500 hover:text-rose-200 hover:border-rose-700 hover:bg-rose-900 transition-all duration-200 cursor-pointer"
@@ -658,6 +729,7 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
             if (grid && grid.children.length === 0) {
               document.getElementById('empty-state')?.classList.remove('hidden');
             }
+            syncBulkSelection();
           } else throw new Error(`Could not remove item (${res.status})`);
         } catch (err) {
           console.error('Failed to remove item', err);
@@ -669,6 +741,148 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
     });
   }
   bindRemoveButtons();
+
+  // --- Bulk list item actions ---
+  const bulkItemCheckboxes = () => Array.from(document.querySelectorAll<HTMLInputElement>('.bulk-item-checkbox'));
+  const selectAllListItems = document.querySelector<HTMLInputElement>('#select-all-list-items');
+  const selectedCountLabel = document.getElementById('bulk-selected-count');
+  const moveTarget = document.querySelector<HTMLSelectElement>('#bulk-move-target');
+  const addWatchlistBtn = document.querySelector<HTMLButtonElement>('#bulk-add-watchlist-btn');
+  const moveItemsBtn = document.querySelector<HTMLButtonElement>('#bulk-move-btn');
+  const deleteItemsBtn = document.querySelector<HTMLButtonElement>('#bulk-delete-btn');
+  const bulkActionStatus = document.getElementById('bulk-action-status');
+  const bulkActions = document.getElementById('bulk-list-actions');
+  let bulkActionBusy = false;
+
+  function selectedListItems() {
+    return bulkItemCheckboxes()
+      .filter((checkbox) => checkbox.checked)
+      .map((checkbox) => ({ checkbox, row: checkbox.closest<HTMLElement>('.list-item-row') }))
+      .filter((item) => item.row);
+  }
+
+  function syncBulkSelection() {
+    const checkboxes = bulkItemCheckboxes();
+    const selected = selectedListItems();
+    const selectedCount = selected.length;
+    if (selectedCountLabel) selectedCountLabel.textContent = m.list_selected_count({ count: selectedCount });
+    if (selectAllListItems) {
+      selectAllListItems.checked = checkboxes.length > 0 && selectedCount === checkboxes.length;
+      selectAllListItems.indeterminate = selectedCount > 0 && selectedCount < checkboxes.length;
+      selectAllListItems.disabled = bulkActionBusy || checkboxes.length === 0;
+    }
+    checkboxes.forEach((checkbox) => { checkbox.disabled = bulkActionBusy; });
+    if (addWatchlistBtn) addWatchlistBtn.disabled = bulkActionBusy || selectedCount === 0;
+    if (moveTarget) moveTarget.disabled = bulkActionBusy || selectedCount === 0 || moveTarget.options.length < 2;
+    if (moveItemsBtn) moveItemsBtn.disabled = bulkActionBusy || selectedCount === 0 || !moveTarget?.value;
+    if (deleteItemsBtn) deleteItemsBtn.disabled = bulkActionBusy || selectedCount === 0;
+  }
+
+  function setBulkActionStatus(message, failed = false) {
+    if (!bulkActionStatus) return;
+    bulkActionStatus.textContent = message;
+    bulkActionStatus.className = `text-xs ${failed ? 'text-rose-400' : 'text-emerald-400'}`;
+  }
+
+  async function addItemToList(targetListId, row) {
+    const response = await fetch(`/api/proxy/lists/${targetListId}/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+      body: JSON.stringify({
+        media_id: Number(row.dataset.mediaId),
+        media_type: row.dataset.mediaType,
+        season_number: row.dataset.seasonNumber ? Number(row.dataset.seasonNumber) : null,
+        notes: row.dataset.notes || null,
+      }),
+    });
+    if (response.status === 409) return;
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.detail || m.common_please_try_again());
+    }
+  }
+
+  async function removeItemFromList(itemId) {
+    const response = await fetch(`/api/proxy/lists/${listId}/items/${itemId}`, {
+      method: 'DELETE',
+      headers: { 'Authorization': `Bearer ${token}` },
+    });
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.detail || m.common_please_try_again());
+    }
+  }
+
+  async function runBulkListAction(action) {
+    const selected = selectedListItems();
+    if (selected.length === 0 || bulkActionBusy) return;
+
+    if (action === 'delete') {
+      const confirmed = await (window as any).showConfirm(
+        m.list_bulk_delete_confirm({ count: selected.length }),
+        m.common_cannot_be_undone(),
+      );
+      if (!confirmed) return;
+    }
+
+    let targetListId;
+    if (action === 'watchlist') {
+      targetListId = bulkActions?.dataset.watchlistId;
+      if (!targetListId) {
+        setBulkActionStatus(m.common_please_try_again(), true);
+        return;
+      }
+    } else if (action === 'move') {
+      targetListId = moveTarget?.value;
+      if (!targetListId) return;
+    }
+
+    bulkActionBusy = true;
+    syncBulkSelection();
+    let completed = 0;
+    let failed = 0;
+    for (const { checkbox, row } of selected) {
+      try {
+        if (action === 'watchlist') {
+          await addItemToList(targetListId, row);
+        } else if (action === 'move') {
+          await addItemToList(targetListId, row);
+          await removeItemFromList(row.dataset.itemId);
+          row.remove();
+        } else {
+          await removeItemFromList(row.dataset.itemId);
+          row.remove();
+        }
+        checkbox.checked = false;
+        completed += 1;
+      } catch (error) {
+        console.error(`Bulk list action '${action}' failed for item ${row.dataset.itemId}`, error);
+        failed += 1;
+      }
+    }
+
+    const grid = document.getElementById('items-grid');
+    if (grid && grid.children.length === 0) document.getElementById('empty-state')?.classList.remove('hidden');
+    setBulkActionStatus(
+      failed
+        ? m.list_bulk_action_partial({ completed, failed })
+        : m.list_bulk_action_completed({ count: completed }),
+      failed > 0,
+    );
+    bulkActionBusy = false;
+    syncBulkSelection();
+  }
+
+  selectAllListItems?.addEventListener('change', () => {
+    bulkItemCheckboxes().forEach((checkbox) => { checkbox.checked = selectAllListItems.checked; });
+    syncBulkSelection();
+  });
+  bulkItemCheckboxes().forEach((checkbox) => checkbox.addEventListener('change', syncBulkSelection));
+  moveTarget?.addEventListener('change', syncBulkSelection);
+  addWatchlistBtn?.addEventListener('click', () => { void runBulkListAction('watchlist'); });
+  moveItemsBtn?.addEventListener('click', () => { void runBulkListAction('move'); });
+  deleteItemsBtn?.addEventListener('click', () => { void runBulkListAction('delete'); });
+  syncBulkSelection();
 
   // --- Items type filter ---
   let activeItemsFilter = 'all';

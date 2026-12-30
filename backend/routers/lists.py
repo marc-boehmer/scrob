@@ -84,6 +84,7 @@ class ListItemAdd(BaseModel):
     media_id: Optional[int] = None
     media_type: MediaType
     season_number: Optional[int] = None
+    notes: Optional[str] = None
 
 
 def _format_list(lst: ListModel) -> dict:
@@ -1444,7 +1445,12 @@ async def add_list_item(
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=409, detail="Item already in list")
 
-    item = ListItem(list_id=list_id, media_id=media.id, season_number=body.season_number)
+    item = ListItem(
+        list_id=list_id,
+        media_id=media.id,
+        season_number=body.season_number,
+        notes=body.notes,
+    )
     db.add(item)
     await db.commit()
 

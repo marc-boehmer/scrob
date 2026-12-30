@@ -260,7 +260,8 @@ class CopyPublicListTests(unittest.IsolatedAsyncioTestCase):
                 description="A public description",
                 privacy_level=PrivacyLevel.public,
             )
-            db.add_all([owner, recipient, first, second, source])
+            target = ListModel(user_id=recipient.id, name="Recipient list")
+            db.add_all([owner, recipient, first, second, source, target])
             await db.flush()
             db.add_all([
                 ListItem(list_id=source.id, media_id=second.id, sort_order=5, notes="second note"),
@@ -277,6 +278,7 @@ class CopyPublicListTests(unittest.IsolatedAsyncioTestCase):
             self.source_id = source.id
             self.private_id = private.id
             self.friends_only_id = friends_only.id
+            self.target_id = target.id
 
     async def test_copies_public_list_items_into_a_private_list(self) -> None:
         from models.base import PrivacyLevel
@@ -339,6 +341,25 @@ class CopyPublicListTests(unittest.IsolatedAsyncioTestCase):
                         self.friends_only_id, db=db, current_user=SimpleNamespace(id=2, role="user"),
                     )
         self.assertEqual(ctx.exception.status_code, 403)
+
+    async def test_add_list_item_accepts_notes_for_moved_items(self) -> None:
+        from models.base import MediaType
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        async with self.Session() as db:
+            with patch("routers.media.get_user_tmdb_key", AsyncMock(return_value=None)):
+                result = await lists.add_list_item(
+                    self.target_id,
+                    body=lists.ListItemAdd(
+                        media_id=1,
+                        media_type=MediaType.movie,
+                        notes="Keep this note when moving.",
+                    ),
+                    db=db,
+                    current_user=SimpleNamespace(id=2),
+                )
+        self.assertEqual(result["notes"], "Keep this note when moving.")
 
 
 class ParseTvdbListRefTests(unittest.TestCase):
