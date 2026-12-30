@@ -1,5 +1,8 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
+  "notifications_sequel_prompt": "Der nächste Film nach {source}. Zur Watchlist hinzufügen?",
+  "notifications_sequel_add": "Zur Watchlist hinzufügen",
+  "notifications_sequel_failed": "Vorschlag konnte nicht aktualisiert werden. Bitte versuche es erneut.",
   "push_title": "Push-Benachrichtigungen",
   "push_description": "Erhalte Scrob-Benachrichtigungen auf diesem Gerät, auch wenn die App geschlossen ist. Aktiviere sie für jedes Gerät einzeln.",
   "push_enable": "Auf diesem Gerät aktivieren",

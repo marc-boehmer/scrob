@@ -944,7 +944,7 @@ const bottomNavItem = (active: boolean) =>
 
       type NotifItem = {
         id: number;
-        type: 'friend_request' | 'friend_rating' | 'friend_media_share' | 'friend_recommendation' | 'friend_rewatch' | 'watchlist_release' | 'watchlist_streaming' | 'followup_alert' | 'rating_reminder' | 'release_announcement';
+        type: 'friend_request' | 'friend_rating' | 'friend_media_share' | 'friend_recommendation' | 'friend_rewatch' | 'watchlist_release' | 'watchlist_streaming' | 'followup_alert' | 'rating_reminder' | 'sequel_prompt' | 'release_announcement';
         is_read: boolean;
         created_at: string;
         actor: { id: number; display_name: string } | null;
@@ -984,6 +984,9 @@ const bottomNavItem = (active: boolean) =>
           };
         }
         const media = n.media;
+        if (n.type === 'sequel_prompt') {
+          return { text: `: ${m.notifications_sequel_prompt({ source: n.comment ?? '' })}`, href: media?.link ?? '/watchlist' };
+        }
         if (n.type === 'rating_reminder') {
           return { text: `: ${m.notifications_rating_reminder()}`, href: media?.link ?? '/' };
         }
@@ -1097,6 +1100,44 @@ const bottomNavItem = (active: boolean) =>
               respond('✕', m.notifications_decline_friend(), 'border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20', 'DELETE', ''),
             );
             li.append(a, actions);
+          } else if (n.type === 'sequel_prompt') {
+            const action = document.createElement('button');
+            action.type = 'button';
+            action.className = 'mx-4 mb-3 px-3 py-1.5 text-xs font-bold rounded-lg bg-blue-600 hover:bg-blue-500 text-white cursor-pointer';
+            action.textContent = m.notifications_sequel_add();
+            const decline = document.createElement('button');
+            decline.type = 'button';
+            decline.className = 'mr-4 mb-3 px-3 py-1.5 text-xs font-bold rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer';
+            decline.textContent = m.friend_recommendation_decline();
+            const dismiss = async () => {
+              const res = await fetch(`/api/proxy/notifications/${n.id}/sequel`, { method: 'DELETE', headers: authHeaders() });
+              if (!res.ok) throw new Error('Could not dismiss suggestion');
+              await loadNotifications();
+            };
+            const perform = async (add: boolean) => {
+              action.disabled = true;
+              decline.disabled = true;
+              try {
+                if (add) {
+                  const match = /^\/movie\/(\d+)$/.exec(n.media?.link ?? '');
+                  if (!match) throw new Error('Invalid movie link');
+                  const addRes = await fetch('/api/proxy/watchlist/toggle', {
+                    method: 'POST',
+                    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ media_type: 'movie', tmdb_id: Number(match[1]), title: n.media?.title, ensure: true }),
+                  });
+                  if (!addRes.ok) throw new Error('Could not add to watchlist');
+                }
+                await dismiss();
+              } catch {
+                action.textContent = m.notifications_sequel_failed();
+                action.disabled = false;
+                decline.disabled = false;
+              }
+            };
+            action.addEventListener('click', () => perform(true));
+            decline.addEventListener('click', () => perform(false));
+            li.append(a, action, decline);
           } else if (n.type === 'friend_rewatch') {
             const action = document.createElement('button');
             action.type = 'button';

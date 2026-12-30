@@ -93,6 +93,7 @@ class WatchlistToggleRequest(BaseModel):
     title: str = ""
     poster_path: str | None = None
     release_date: str | None = None
+    ensure: bool = False
 
 
 @router.post("/toggle")
@@ -136,6 +137,8 @@ async def toggle_watchlist(
     )).scalar_one_or_none()
 
     if existing is not None:
+        if body.ensure:
+            return {"status": "ok", "in_watchlist": True}
         await db.delete(existing)
         await db.commit()
         return {"status": "ok", "in_watchlist": False}

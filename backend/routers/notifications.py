@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from core.watchlist_alerts import WATCHLIST_RELEASE, WATCHLIST_STREAMING
 from core.followup_alerts import FOLLOWUP_ALERT, followup_message
 from core.rating_reminders import RATING_REMINDER
+from core.sequel_prompts import SEQUEL_PROMPT
 from core.notifications import FRIEND_MEDIA_SHARE, email_friend_media_share, sender_media_rating
 from core.friend_recommendations import (
     add_recommendation, has_watched, in_recommendation_list, lock_recipient, resolve_recommended_media,
@@ -27,7 +28,7 @@ from routers.friends import _people
 router = APIRouter()
 
 LIST_LIMIT = 30
-WATCHLIST_TYPES = {WATCHLIST_RELEASE, WATCHLIST_STREAMING, FOLLOWUP_ALERT, RATING_REMINDER}
+WATCHLIST_TYPES = {WATCHLIST_RELEASE, WATCHLIST_STREAMING, FOLLOWUP_ALERT, RATING_REMINDER, SEQUEL_PROMPT}
 RELEASE_ANNOUNCEMENT = "release_announcement"
 logger = logging.getLogger(__name__)
 
@@ -400,6 +401,22 @@ async def decline_rewatch_recommendation(
     ).returning(Notification.id))
     if result.scalar_one_or_none() is None:
         raise HTTPException(status_code=404, detail="Recommendation not found")
+    await db.commit()
+    return {"status": "dismissed"}
+
+
+@router.delete("/{notification_id}/sequel")
+async def dismiss_sequel_prompt(
+    notification_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(delete(Notification).where(
+        Notification.id == notification_id, Notification.user_id == current_user.id,
+        Notification.type == SEQUEL_PROMPT,
+    ).returning(Notification.id))
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Suggestion not found")
     await db.commit()
     return {"status": "dismissed"}
 

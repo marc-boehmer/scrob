@@ -398,6 +398,23 @@ async def _rating_reminder_scheduler():
         await asyncio.sleep(300)
 
 
+async def _sequel_prompt_scheduler():
+    import logging
+    from core.sequel_prompts import send_sequel_prompts
+    from db import async_sessionmaker
+
+    log = logging.getLogger("sequel_prompts")
+    while True:
+        try:
+            async with async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)() as db:
+                sent = await send_sequel_prompts(db)
+            if sent:
+                log.info("Sequel suggestions: %d notification(s) created", sent)
+        except Exception:
+            log.exception("Sequel suggestion scan failed")
+        await asyncio.sleep(300)
+
+
 async def _emby_progress_poller():
     """Emby's webhook system has no progress event (only start/pause/unpause/
     stop), so a PlaybackSession opened by an Emby webhook freezes at the last
@@ -879,6 +896,7 @@ async def lifespan(app: FastAPI):
     rating_digest_task = asyncio.create_task(_rating_digest_mailer())
     watchlist_alert_task = asyncio.create_task(_watchlist_alert_mailer())
     rating_reminder_task = asyncio.create_task(_rating_reminder_scheduler())
+    sequel_prompt_task = asyncio.create_task(_sequel_prompt_scheduler())
     from core.web_push import run_web_push_worker
     web_push_task = asyncio.create_task(run_web_push_worker())
     from core.runtime_backfill import run_runtime_backfill
@@ -897,6 +915,7 @@ async def lifespan(app: FastAPI):
     rating_digest_task.cancel()
     watchlist_alert_task.cancel()
     rating_reminder_task.cancel()
+    sequel_prompt_task.cancel()
     simkl_token_task.cancel()
     try:
         await simkl_token_task
@@ -934,6 +953,10 @@ async def lifespan(app: FastAPI):
         pass
     try:
         await rating_reminder_task
+    except asyncio.CancelledError:
+        pass
+    try:
+        await sequel_prompt_task
     except asyncio.CancelledError:
         pass
     await tmdb.close_client()

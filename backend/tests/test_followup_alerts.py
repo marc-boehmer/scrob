@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 from types import SimpleNamespace
 
+from fastapi import HTTPException
+
 os.environ.setdefault("SECRET_KEY", "test-secret")
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://localhost/test")
 
@@ -14,6 +16,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.ext.compiler import compiles
 
 from core.followup_alerts import _followups, followup_message, send_followup_alerts
+from core.sequel_prompts import next_movie, send_sequel_prompts
 from models.base import Base, MediaType
 from models.events import WatchEvent
 from models.followup_alert import FollowupAlert, FollowupScan
@@ -25,7 +28,8 @@ from models.release_announcement import ReleaseAnnouncement
 from models.show import Show
 from models.users import User, UserSettings
 from models.watchlist import WatchlistItem
-from routers.notifications import list_notifications
+from routers.notifications import dismiss_sequel_prompt, list_notifications
+from routers.watchlist import WatchlistToggleRequest, toggle_watchlist
 
 
 @compiles(JSONB, "sqlite")
@@ -47,7 +51,8 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
         user = User(id=1, email="a@example.com", username="a", api_key="key", email_confirmed=True)
         settings = UserSettings(
             user_id=1, tmdb_api_key="test-key", email_watchlist_release_dates=True,
-            next_up_hidden_shows=[], dropped_shows=[], dropped_movies=[],
+            next_up_hidden_shows=[], next_up_hidden_collections=[], next_up_home_hidden_shows=[],
+            dropped_shows=[], dropped_movies=[],
         )
         show = Show(id=1, tmdb_id=100, title="Example show")
         episode = Media(id=1, media_type=MediaType.episode, title="Episode", show_id=1)
@@ -161,3 +166,88 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
             followup_message("season", "released", 3, "Show", "de"),
             "Staffel 3 ist erschienen",
         )
+
+    async def test_sequel_suggestion_is_actionable_and_not_duplicated(self):
+        event = (await self.session.execute(select(WatchEvent).where(WatchEvent.media_id == 2))).scalar_one()
+        event.watched_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        self.session.add(Media(id=3, media_type=MediaType.movie, title="Sequel", tmdb_id=201))
+        await self.session.flush()
+        self.session.add(ListItem(list_id=1, media_id=3))
+        await self.session.commit()
+        collection = {"parts": [
+            {"id": 202, "title": "Third", "release_date": "2022-01-01"},
+            {"id": 200, "title": "Original", "release_date": "2020-01-01"},
+            {"id": 201, "title": "Sequel", "release_date": "2021-01-01"},
+        ]}
+        with patch("core.tmdb.get_movie_light", AsyncMock(return_value={"belongs_to_collection": {"id": 2}})), \
+             patch("core.tmdb.get_collection", AsyncMock(return_value=collection)):
+            self.assertEqual(await send_sequel_prompts(self.session), 1)
+            self.assertEqual(await send_sequel_prompts(self.session), 0)
+        response = await list_notifications(SimpleNamespace(id=1), self.session)
+        note = response["notifications"][0]
+        self.assertEqual(note["type"], "sequel_prompt")
+        self.assertEqual(note["comment"], "Original")
+        self.assertEqual(note["media"]["link"], "/movie/201")
+        with self.assertRaises(HTTPException) as error:
+            await dismiss_sequel_prompt(note["id"], SimpleNamespace(id=2), self.session)
+        self.assertEqual(error.exception.status_code, 404)
+        await dismiss_sequel_prompt(note["id"], SimpleNamespace(id=1), self.session)
+        self.assertEqual((await self.session.execute(select(Notification))).scalars().all(), [])
+
+    async def test_sequel_already_watched_or_watchlisted_is_not_suggested(self):
+        event = (await self.session.execute(select(WatchEvent).where(WatchEvent.media_id == 2))).scalar_one()
+        event.watched_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        self.session.add(Media(id=3, media_type=MediaType.movie, title="Sequel", tmdb_id=201))
+        await self.session.flush()
+        self.session.add(WatchlistItem(user_id=1, media_id=3))
+        await self.session.commit()
+        collection = {"parts": [
+            {"id": 200, "title": "Original", "release_date": "2020-01-01"},
+            {"id": 201, "title": "Sequel", "release_date": "2021-01-01"},
+            {"id": 202, "title": "Third", "release_date": "2022-01-01"},
+        ]}
+        with patch("core.tmdb.get_movie_light", AsyncMock(return_value={"belongs_to_collection": {"id": 2}})), \
+             patch("core.tmdb.get_collection", AsyncMock(return_value=collection)):
+            self.assertEqual(await send_sequel_prompts(self.session), 0)
+            await self.session.delete((await self.session.execute(
+                select(WatchlistItem).where(WatchlistItem.media_id == 3)
+            )).scalar_one())
+            self.session.add(WatchEvent(user_id=1, media_id=3, completed=True))
+            event.sequel_prompt_processed = False
+            await self.session.commit()
+            self.assertEqual(await send_sequel_prompts(self.session), 0)
+        self.assertEqual((await self.session.execute(select(Notification))).scalars().all(), [])
+
+    async def test_ensure_watchlist_item_does_not_remove_existing_item(self):
+        self.session.add(WatchlistItem(user_id=1, media_id=2))
+        await self.session.commit()
+        result = await toggle_watchlist(
+            WatchlistToggleRequest(media_type=MediaType.movie, tmdb_id=200, ensure=True),
+            self.session, SimpleNamespace(id=1),
+        )
+        self.assertTrue(result["in_watchlist"])
+        self.assertIsNotNone((await self.session.execute(select(WatchlistItem))).scalar_one_or_none())
+
+    async def test_sequel_fetch_failure_is_retried_and_old_imports_ignored(self):
+        event = (await self.session.execute(select(WatchEvent).where(WatchEvent.media_id == 2))).scalar_one()
+        event.watched_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        await self.session.commit()
+        with patch("core.tmdb.get_movie_light", AsyncMock(side_effect=RuntimeError("offline"))):
+            self.assertEqual(await send_sequel_prompts(self.session), 0)
+            self.assertFalse(event.sequel_prompt_processed)
+        event.watched_at -= timedelta(days=5)
+        await self.session.commit()
+        with patch("core.tmdb.get_movie_light", AsyncMock()) as fetch:
+            self.assertEqual(await send_sequel_prompts(self.session), 0)
+            fetch.assert_not_awaited()
+            self.assertTrue(event.sequel_prompt_processed)
+
+    def test_next_movie_requires_valid_release_dates(self):
+        parts = [
+            {"id": 1, "title": "First", "release_date": "2020-01-01"},
+            {"id": 2, "title": "Unknown", "release_date": ""},
+            {"id": 3, "title": "Next", "release_date": "2021-01-01"},
+        ]
+        self.assertEqual(next_movie(parts, 1)["id"], 3)
+        self.assertIsNone(next_movie(parts, 2))
+        self.assertIsNone(next_movie(parts, 3))

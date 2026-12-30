@@ -46,6 +46,7 @@ class WatchEvent(Base):
     # before it was tracked. Unlike origin, which only exists to stop a cloud
     # service's push echoing a play back to it, this is purely informational.
     source           : Mapped[Optional[str]]   = mapped_column(String(16), nullable=True)
+    sequel_prompt_processed : Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
 
     user  : Mapped["User"]  = relationship(back_populates="watch_events")
     media : Mapped["Media"] = relationship(back_populates="watch_events")
