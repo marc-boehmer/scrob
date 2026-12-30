@@ -1002,6 +1002,50 @@ async def get_list(
     }
 
 
+@router.post("/{list_id}/copy", status_code=201)
+async def copy_public_list(
+    list_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    result = await db.execute(
+        select(ListModel)
+        .options(selectinload(ListModel.items))
+        .where(ListModel.id == list_id)
+    )
+    source = result.scalar_one_or_none()
+    if not source or source.privacy_level != PrivacyLevel.public:
+        raise HTTPException(status_code=404, detail="Public list not found")
+
+    copied = ListModel(
+        user_id=current_user.id,
+        name=f"{source.name[:248]} (Copy)",
+        description=source.description,
+        privacy_level=PrivacyLevel.private,
+    )
+    db.add(copied)
+    await db.flush()
+
+    for sort_order, item in enumerate(
+        sorted(source.items, key=lambda x: (x.sort_order, x.added_at))
+    ):
+        db.add(ListItem(
+            list_id=copied.id,
+            media_id=item.media_id,
+            season_number=item.season_number,
+            sort_order=sort_order,
+            notes=item.notes,
+        ))
+
+    await db.commit()
+    result = await db.execute(
+        select(ListModel)
+        .options(selectinload(ListModel.items).selectinload(ListItem.media).selectinload(Media.show))
+        .where(ListModel.id == copied.id)
+    )
+    return _format_list(result.scalar_one())
+
+
 @router.patch("/{list_id}")
 async def update_list(
     list_id: int,

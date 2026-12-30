@@ -234,6 +234,83 @@ class ImportTmdbListTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(getattr(ctx.exception, "status_code", None), 404)
 
 
+class CopyPublicListTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        import models  # noqa: F401 - registers every table on Base.metadata
+        from models.base import Base, MediaType, PrivacyLevel
+        from models.media import Media
+        from models.users import User
+
+        self.engine = create_async_engine(
+            "sqlite+aiosqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool,
+        )
+        async with self.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        self.Session = async_sessionmaker(self.engine, expire_on_commit=False)
+        self.addAsyncCleanup(self.engine.dispose)
+
+        async with self.Session() as db:
+            owner = User(id=1, email="owner@test.local", username="owner", api_key="key-owner", password_hash="x")
+            recipient = User(id=2, email="recipient@test.local", username="recipient", api_key="key-recipient", password_hash="x")
+            first = Media(tmdb_id=1, media_type=MediaType.movie, title="First")
+            second = Media(tmdb_id=2, media_type=MediaType.movie, title="Second")
+            source = ListModel(
+                user_id=owner.id,
+                name="Public favorites",
+                description="A public description",
+                privacy_level=PrivacyLevel.public,
+            )
+            db.add_all([owner, recipient, first, second, source])
+            await db.flush()
+            db.add_all([
+                ListItem(list_id=source.id, media_id=second.id, sort_order=5, notes="second note"),
+                ListItem(list_id=source.id, media_id=first.id, sort_order=1, notes="first note"),
+            ])
+            private = ListModel(user_id=owner.id, name="Private", privacy_level=PrivacyLevel.private)
+            db.add(private)
+            await db.commit()
+            self.source_id = source.id
+            self.private_id = private.id
+
+    async def test_copies_public_list_items_into_a_private_list(self) -> None:
+        from models.base import PrivacyLevel
+        from sqlalchemy import select
+        from types import SimpleNamespace
+
+        async with self.Session() as db:
+            result = await lists.copy_public_list(
+                self.source_id, db=db, current_user=SimpleNamespace(id=2),
+            )
+
+        self.assertNotEqual(result["id"], self.source_id)
+        self.assertEqual(result["name"], "Public favorites (Copy)")
+        self.assertEqual(result["description"], "A public description")
+        self.assertEqual(result["privacy_level"], PrivacyLevel.private)
+        self.assertEqual(result["item_count"], 2)
+
+        async with self.Session() as db:
+            copied = (await db.execute(
+                select(ListModel).where(ListModel.id == result["id"])
+            )).scalar_one()
+            items = (await db.execute(
+                select(ListItem).where(ListItem.list_id == copied.id).order_by(ListItem.sort_order)
+            )).scalars().all()
+        self.assertEqual([item.media_id for item in items], [1, 2])
+        self.assertEqual([item.notes for item in items], ["first note", "second note"])
+        self.assertEqual([item.sort_order for item in items], [0, 1])
+
+    async def test_rejects_non_public_lists(self) -> None:
+        from fastapi import HTTPException
+        from types import SimpleNamespace
+
+        async with self.Session() as db:
+            with self.assertRaises(HTTPException) as ctx:
+                await lists.copy_public_list(
+                    self.private_id, db=db, current_user=SimpleNamespace(id=2),
+                )
+        self.assertEqual(ctx.exception.status_code, 404)
+
+
 class ParseTvdbListRefTests(unittest.TestCase):
     def test_bare_digits(self) -> None:
         self.assertEqual(lists._parse_tvdb_list_ref("13131"), "13131")

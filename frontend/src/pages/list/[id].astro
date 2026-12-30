@@ -124,6 +124,14 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
           </div>
 
           <div class="flex gap-2 shrink-0">
+            {user && token && !list.is_owner && list.privacy_level === "public" && (
+              <button
+                id="copy-list-btn"
+                class="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl transition-all text-sm cursor-pointer disabled:opacity-50"
+              >
+                {m.lists_copy_to_my_lists()}
+              </button>
+            )}
             {list.is_owner && (
               <>
                 {!list.is_watchlist && <button
@@ -484,6 +492,29 @@ const sonarrUrl = `${origin}/api/proxy/sonarr-compat/${list?.id}`;
   const token = (window as any).__AUTH_TOKEN__ ?? '';
   const listId = document.getElementById('list-page')?.dataset.listId;
   // Reload when restored from bfcache so DOM mutations (newly added items) aren't lost.
+
+  const copyListBtn = document.querySelector<HTMLButtonElement>('#copy-list-btn');
+  copyListBtn?.addEventListener('click', async () => {
+    copyListBtn.disabled = true;
+    copyListBtn.textContent = m.lists_copying();
+    try {
+      const res = await fetch(`/api/proxy/lists/${listId}/copy`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || m.lists_copy_failed());
+      }
+      const copied = await res.json();
+      window.location.href = `/list/${copied.id}`;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : m.lists_copy_failed();
+      void (window as any).showAlert(m.common_oops(), message);
+      copyListBtn.disabled = false;
+      copyListBtn.textContent = m.lists_copy_to_my_lists();
+    }
+  });
 
   function esc(str) {
     if (str == null) return '';
