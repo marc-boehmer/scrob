@@ -453,8 +453,8 @@ def notable_crew(credits: dict, limit: int = 12, profile_size: str = "w500") -> 
     return result
 
 
-async def get_person(person_id: int, api_key: str = None) -> dict:
-    return await _get(f"{TMDB_BASE}/person/{person_id}", headers=get_headers(api_key), params={"append_to_response": "combined_credits"})
+async def get_person(person_id: int, api_key: str = None, cache_ttl: float | None = DEFAULT_CACHE_TTL) -> dict:
+    return await _get(f"{TMDB_BASE}/person/{person_id}", headers=get_headers(api_key), params={"append_to_response": "combined_credits"}, cache_ttl=cache_ttl)
 
 
 async def get_movie_credits(movie_id: int, api_key: str = None) -> dict:

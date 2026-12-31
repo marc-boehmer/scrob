@@ -2381,6 +2381,11 @@ async def get_person_details(
             )
             person_in_lists = [r[0] for r in li_q.all()]
 
+        from models.person_follow import PersonFollow
+        following = bool(current_user and (await db.execute(select(PersonFollow.id).where(
+            PersonFollow.user_id == current_user.id, PersonFollow.person_id == person_id
+        ))).scalar_one_or_none())
+
         return {
             "tmdb_id": data.get("id"),
             "name": data.get("name"),
@@ -2395,6 +2400,7 @@ async def get_person_details(
             "page_size": _PERSON_PAGE_SIZE,
             "collection": collection,
             "in_lists": person_in_lists,
+            "following": following,
         }
     except Exception as e:
         if isinstance(e, HTTPException):

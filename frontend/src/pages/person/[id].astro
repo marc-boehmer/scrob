@@ -98,17 +98,25 @@ const years = Array.from({ length: currentYear - 1949 }, (_, i) => currentYear -
       <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
         <h1 class="page-title">{person.name}</h1>
         {user && (
-          <ActionBar
-            tmdbId={person.tmdb_id}
-            mediaType="person"
-            watched={false}
-            inLists={person.in_lists ?? []}
-            inLibrary={false}
-            collectionPct={0}
-            listOnly={true}
-          />
+          <div class="flex items-center gap-2">
+            <button id="person-follow" type="button" data-person-id={person.tmdb_id} data-following={String(person.following)}
+              aria-pressed={String(person.following)} class="px-4 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-sm text-zinc-100 hover:bg-zinc-700 disabled:opacity-50 cursor-pointer">
+              {person.following ? m.person_unfollow() : m.person_follow()}
+            </button>
+            <ActionBar
+              tmdbId={person.tmdb_id}
+              mediaType="person"
+              watched={false}
+              inLists={person.in_lists ?? []}
+              inLibrary={false}
+              collectionPct={0}
+              listOnly={true}
+            />
+          </div>
         )}
       </div>
+      {user && <p class="text-zinc-500 text-sm -mt-5 mb-6">{m.person_follow_hint()}</p>}
+      {user && <p id="person-follow-error" role="alert" class="hidden text-red-400 text-sm mb-4">{m.person_follow_error()}</p>}
 
       {person.biography && (
         <div class="mb-12">
@@ -170,6 +178,33 @@ const years = Array.from({ length: currentYear - 1949 }, (_, i) => currentYear -
     </div>
   </div>
 </Base>
+
+<script>
+  import { m } from '../../paraglide/messages.js';
+
+  const button = document.querySelector<HTMLButtonElement>('#person-follow');
+  const error = document.getElementById('person-follow-error');
+  button?.addEventListener('click', async () => {
+    const following = button.dataset.following === 'true';
+    button.disabled = true;
+    error?.classList.add('hidden');
+    try {
+      const response = await fetch(`/api/proxy/person-follows/${button.dataset.personId}`, {
+        method: following ? 'DELETE' : 'PUT',
+      });
+      if (!response.ok) throw new Error(`Follow request failed: ${response.status}`);
+      const result = await response.json() as { following: boolean };
+      button.dataset.following = String(result.following);
+      button.setAttribute('aria-pressed', String(result.following));
+      button.textContent = result.following ? m.person_unfollow() : m.person_follow();
+    } catch (e) {
+      console.error(e);
+      error?.classList.remove('hidden');
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
 
 {person.profile_path && (
   <div id="photo-modal" class="fixed inset-0 z-[999] flex items-center justify-center hidden" role="dialog" aria-modal="true">

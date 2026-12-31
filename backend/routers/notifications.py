@@ -35,6 +35,15 @@ RELEASE_ANNOUNCEMENT = "release_announcement"
 logger = logging.getLogger(__name__)
 
 GERMAN_RELEASE_ANNOUNCEMENTS = {
+    "Follow movie people": (
+        "Follow actors, directors and other movie people from their person pages. "
+        "Scrob notifies you when a new movie credit is announced and when the movie is released. "
+        "The Release dates & follow-ups setting controls these alerts.",
+        "Filmschaffenden folgen",
+        "Folge Schauspielern, Regisseuren und anderen Filmschaffenden auf ihren Personenseiten. "
+        "Scrob benachrichtigt dich, wenn eine neue Filmbeteiligung angekündigt wird und wenn der Film erscheint. "
+        "Die Einstellung für Erscheinungstermine und Fortsetzungen steuert diese Benachrichtigungen.",
+    ),
     "Recommendations from friends": (
         "Friends can recommend movies and shows when sharing them with you. "
         "Find them in your private recommendation lists, dismiss titles you don't want to watch, "

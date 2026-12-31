@@ -256,6 +256,7 @@ export interface PersonDetail {
   page: number;
   page_size: number;
   in_lists: number[];
+  following: boolean;
   collection: "in" | "out" | null;
 }
 

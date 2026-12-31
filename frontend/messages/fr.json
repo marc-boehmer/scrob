@@ -1,5 +1,9 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
+  "person_follow": "Suivre",
+  "person_unfollow": "Ne plus suivre",
+  "person_follow_error": "Impossible de modifier le suivi. Veuillez réessayer.",
+  "person_follow_hint": "Les alertes de films utilisent votre réglage de notification des dates de sortie et des suites.",
   "notifications_sequel_prompt": "Le film suivant après {source}. L’ajouter à votre liste ?",
   "notifications_sequel_add": "Ajouter à la liste",
   "notifications_sequel_failed": "Impossible de modifier la suggestion. Veuillez réessayer.",

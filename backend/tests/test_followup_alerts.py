@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.ext.compiler import compiles
 
 from core.followup_alerts import _followups, followup_message, send_followup_alerts
+from core.person_alerts import send_person_alerts
 from core.sequel_prompts import next_movie, send_sequel_prompts
 from models.base import Base, MediaType
 from models.events import WatchEvent
@@ -24,11 +25,13 @@ from models.global_settings import GlobalSettings
 from models.lists import List, ListItem
 from models.media import Media
 from models.notification import Notification
+from models.person_follow import PersonFollow, PersonMovieState
 from models.release_announcement import ReleaseAnnouncement
 from models.show import Show
 from models.users import User, UserSettings
 from models.watchlist import WatchlistItem
 from routers.notifications import accept_sequel_prompt, dismiss_sequel_prompt, list_notifications
+from routers.person_follows import follow_person, unfollow_person
 from routers.watchlist import WatchlistToggleRequest, toggle_watchlist
 
 
@@ -46,6 +49,7 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
         tables = [
             User, UserSettings, Show, Media, WatchEvent, List, ListItem, WatchlistItem,
             GlobalSettings, ReleaseAnnouncement, Notification, FollowupAlert, FollowupScan,
+            PersonFollow, PersonMovieState,
         ]
         async with self.engine.begin() as conn:
             await conn.run_sync(lambda sync: Base.metadata.create_all(sync, tables=[m.__table__ for m in tables]))
@@ -169,6 +173,66 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
             followup_message("season", "released", 3, "Show", "de"),
             "Staffel 3 ist erschienen",
         )
+
+    async def test_follow_person_snapshots_cast_and_crew_then_alerts_for_new_movies_and_releases(self):
+        tomorrow = (self.today + timedelta(days=1)).isoformat()
+        existing = {"id": 10, "name": "Filmmaker", "combined_credits": {
+            "cast": [
+                {"id": 21, "title": "Upcoming", "media_type": "movie", "release_date": tomorrow},
+                {"id": 25, "title": "Bad date", "media_type": "movie", "release_date": "2026"},
+                {"id": 26, "media_type": "movie", "release_date": ""},
+            ],
+            "crew": [{"id": 21, "title": "Upcoming", "media_type": "movie", "release_date": tomorrow}],
+        }}
+        updated = {"id": 10, "name": "Filmmaker", "combined_credits": {
+            "cast": [
+                existing["combined_credits"]["cast"][0],
+                {"id": 25, "title": "Bad date", "media_type": "movie", "release_date": tomorrow},
+                {"id": 26, "title": "Untitled", "media_type": "movie", "release_date": ""},
+            ],
+            "crew": existing["combined_credits"]["crew"] + [
+                {"id": 22, "title": "New", "media_type": "movie", "release_date": tomorrow},
+                {"id": 23, "title": "Old", "media_type": "movie", "release_date": "2020-01-01"},
+                {"id": 24, "name": "TV", "media_type": "tv"},
+            ],
+        }}
+        user = SimpleNamespace(id=1)
+        with patch("core.tmdb.get_person", AsyncMock(return_value=existing)):
+            self.assertEqual(await follow_person(10, user, self.session), {"following": True})
+            self.assertEqual(await follow_person(10, user, self.session), {"following": True})
+        with patch("core.tmdb.get_person", AsyncMock(return_value=updated)), \
+             patch("core.email.email_enabled", return_value=False):
+            self.assertEqual(await send_person_alerts(self.session, self.today), 1)
+            self.assertEqual(await send_person_alerts(self.session, self.today), 0)
+            self.assertEqual(await send_person_alerts(self.session, self.today + timedelta(days=1)), 3)
+            self.assertEqual(await send_person_alerts(self.session, self.today + timedelta(days=1)), 0)
+        notes = (await self.session.execute(select(Notification).order_by(Notification.id))).scalars().all()
+        self.assertEqual([n.shared_media_link for n in notes], ["/movie/22", "/movie/21", "/movie/25", "/movie/22"])
+        self.assertEqual([json.loads(n.shared_comment)["phase"] for n in notes], ["announced", "released", "released", "released"])
+        response = await list_notifications(user, self.session)
+        self.assertIn("Filmmaker", response["notifications"][0]["comment"])
+        await unfollow_person(10, user, self.session)
+        self.assertEqual((await self.session.execute(select(PersonFollow))).scalars().all(), [])
+
+    async def test_follow_person_requires_complete_credits_and_retries_failed_scan(self):
+        user = SimpleNamespace(id=1)
+        with patch("core.tmdb.get_person", AsyncMock(return_value={"name": "Filmmaker"})):
+            with self.assertRaises(HTTPException) as error:
+                await follow_person(10, user, self.session)
+            self.assertEqual(error.exception.status_code, 502)
+        self.assertEqual((await self.session.execute(select(PersonFollow))).scalars().all(), [])
+        baseline = {"name": "Filmmaker", "combined_credits": {"cast": [], "crew": []}}
+        with patch("core.tmdb.get_person", AsyncMock(return_value=baseline)):
+            await follow_person(10, user, self.session)
+        with patch("core.tmdb.get_person", AsyncMock(side_effect=RuntimeError("offline"))):
+            self.assertEqual(await send_person_alerts(self.session, self.today), 0)
+        self.assertEqual((await self.session.execute(select(PersonMovieState))).scalars().all(), [])
+        settings = (await self.session.execute(select(UserSettings))).scalar_one()
+        settings.email_watchlist_release_dates = False
+        await self.session.commit()
+        with patch("core.tmdb.get_person", AsyncMock()) as fetch:
+            self.assertEqual(await send_person_alerts(self.session, self.today), 0)
+            fetch.assert_not_awaited()
 
     async def test_sequel_suggestion_is_actionable_and_not_duplicated(self):
         event = (await self.session.execute(select(WatchEvent).where(WatchEvent.media_id == 2))).scalar_one()

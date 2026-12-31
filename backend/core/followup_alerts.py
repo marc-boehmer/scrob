@@ -56,6 +56,13 @@ def followup_message(
             "fr": ("La saison {number} a été annoncée", "La saison {number} est sortie"),
             "pt-PT": ("A temporada {number} foi anunciada", "A temporada {number} estreou"),
         }
+    elif kind == "person":
+        templates = {
+            "en": ("A movie involving {source} has been announced", "A movie involving {source} has been released"),
+            "de": ("Ein Film mit Beteiligung von {source} wurde angekündigt", "Ein Film mit Beteiligung von {source} ist erschienen"),
+            "fr": ("Un film avec la participation de {source} a été annoncé", "Un film avec la participation de {source} est sorti"),
+            "pt-PT": ("Um filme com a participação de {source} foi anunciado", "Um filme com a participação de {source} estreou"),
+        }
     else:
         templates = {
             "en": ("A movie related to {source} has been announced", "A movie related to {source} has been released"),

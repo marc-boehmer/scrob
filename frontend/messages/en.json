@@ -1,5 +1,9 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
+  "person_follow": "Follow",
+  "person_unfollow": "Unfollow",
+  "person_follow_error": "Could not update follow. Please try again.",
+  "person_follow_hint": "Movie alerts use your Release dates & follow-ups notification setting.",
   "push_title": "Push notifications",
   "push_description": "Receive Scrob notifications on this device, even when the app is closed. Enable this separately on each device.",
   "push_enable": "Enable on this device",

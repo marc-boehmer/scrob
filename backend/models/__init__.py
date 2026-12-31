@@ -35,6 +35,7 @@ from .watchlist import WatchlistItem
 from .watchlist_alert import WatchlistAlertState
 from .rating_reminder import RatingReminder
 from .followup_alert import FollowupAlert, FollowupScan
+from .person_follow import PersonFollow, PersonMovieState
 from .plex_pending_push import PlexPendingPush
 from .connection_push_state import ConnectionPushState
 from .oauth_device import OAuthDeviceGrant
@@ -78,6 +79,7 @@ __all__ = [
     "WatchlistItem",
     "WatchlistAlertState",
     "FollowupAlert", "FollowupScan",
+    "PersonFollow", "PersonMovieState",
     "ReleaseAnnouncement",
     "SavedFilter",
     "WebPushKey", "WebPushSubscription", "WebPushDelivery",

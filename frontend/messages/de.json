@@ -1,5 +1,9 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
+  "person_follow": "Folgen",
+  "person_unfollow": "Nicht mehr folgen",
+  "person_follow_error": "Die Folgeeinstellung konnte nicht geändert werden. Bitte versuche es erneut.",
+  "person_follow_hint": "Filmhinweise verwenden deine Benachrichtigungseinstellung für Erscheinungstermine und Fortsetzungen.",
   "notifications_sequel_prompt": "Der nächste Film nach {source}. Zur Watchlist hinzufügen?",
   "notifications_sequel_add": "Zur Watchlist hinzufügen",
   "notifications_sequel_failed": "Vorschlag konnte nicht aktualisiert werden. Bitte versuche es erneut.",

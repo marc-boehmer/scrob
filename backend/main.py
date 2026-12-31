@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from sqlalchemy.ext.asyncio import AsyncSession
 from db import engine
 from models import Base
-from routers import webhooks, media, history, ratings, sync, shows, auth, lists, oidc, profile, friends, notifications, trakt, simkl, wetrakr, mdblist, bingebase, comments, admin, compat, export, yamtrack, calendar, watchlist, saved_filters, web_push
+from routers import webhooks, media, history, ratings, sync, shows, auth, lists, oidc, profile, friends, notifications, trakt, simkl, wetrakr, mdblist, bingebase, comments, admin, compat, export, yamtrack, calendar, watchlist, saved_filters, web_push, person_follows
 
 from core.access_log import install as install_access_log_redaction
 install_access_log_redaction()
@@ -355,6 +355,7 @@ async def _watchlist_alert_mailer():
     from datetime import datetime, timezone
     from core.watchlist_alerts import send_watchlist_alerts
     from core.followup_alerts import send_followup_alerts
+    from core.person_alerts import send_person_alerts
     from db import async_sessionmaker
 
     log = logging.getLogger("watchlist_alerts")
@@ -379,6 +380,12 @@ async def _watchlist_alert_mailer():
             log.info("Follow-up alerts: %d notification(s) created", sent)
         except Exception:
             log.exception("Follow-up alert scan failed")
+        try:
+            async with async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)() as db:
+                sent = await send_person_alerts(db)
+            log.info("Person alerts: %d notification(s) created", sent)
+        except Exception:
+            log.exception("Person alert scan failed")
 
 
 async def _rating_reminder_scheduler():
@@ -1003,6 +1010,7 @@ app.include_router(auth.router, prefix="/auth", tags=["auth"])
 app.include_router(oidc.router, prefix="/auth/oidc", tags=["oidc"])
 app.include_router(webhooks.router, prefix="/webhooks", tags=["webhooks"])
 app.include_router(media.router, prefix="/media", tags=["media"])
+app.include_router(person_follows.router, prefix="/person-follows", tags=["person-follows"])
 app.include_router(history.router, prefix="/history", tags=["history"])
 app.include_router(ratings.router, prefix="/ratings", tags=["ratings"])
 app.include_router(sync.router, prefix="/sync", tags=["sync"])
